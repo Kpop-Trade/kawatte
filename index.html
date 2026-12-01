@@ -1,117 +1,15 @@
 <!doctype html>
 <html lang="ja">
   <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#f5f8fc">
-    <meta name="description" content="アルバイトのシフト代打・交代をかんたんにマッチング">
-    <title>かわって｜シフト交代マッチング</title>
-    <link rel="manifest" href="manifest.json">
-    <link rel="stylesheet" href="style.css">
-    <script src="app.js" defer></script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f7f9" />
+    <meta name="description" content="シフト募集、カレンダー、給与見込みをまとめて管理" />
+    <link rel="manifest" href="/manifest.json" />
+    <title>kawatte - シフト管理</title>
   </head>
   <body>
-    <main class="app-shell">
-      <header class="brand">
-        <a class="brand-mark" href="./" aria-label="かわって ホーム">か</a>
-        <div>
-          <p class="eyebrow">SHIFT MATCHING</p>
-          <p class="brand-name">かわって</p>
-        </div>
-      </header>
-
-      <section id="welcome" class="welcome" aria-labelledby="welcome-title">
-        <div class="welcome-copy">
-          <span class="welcome-icon" aria-hidden="true">↔</span>
-          <p class="eyebrow">アルバイトのシフト交代を、もっと気軽に。</p>
-          <h1 id="welcome-title">困ったときは、<br>みんなでカバー。</h1>
-          <p class="muted">お店のルームを作るか、招待リンクから参加しよう。</p>
-        </div>
-        <form id="create-room-form" class="panel form-stack">
-          <div class="section-heading">
-            <span class="step-number">01</span>
-            <div><h2>新しい店舗ルームを作る</h2><p>あなたのお店専用の部屋です</p></div>
-          </div>
-          <label>店舗名<input name="storeName" autocomplete="organization" placeholder="例：カフェ青空" maxlength="60" required></label>
-          <label>あなたのニックネーム<input name="nickname" autocomplete="nickname" placeholder="例：さとう" maxlength="30" required></label>
-          <button class="button button-primary button-wide" type="submit">ルームを作ってはじめる <span aria-hidden="true">→</span></button>
-        </form>
-
-        <form id="join-room-form" class="panel form-stack" hidden>
-          <div class="section-heading">
-            <span class="step-number">02</span>
-            <div><h2>招待リンクから参加</h2><p id="join-room-description">ニックネームを入力してください</p></div>
-          </div>
-          <label>あなたのニックネーム<input name="nickname" autocomplete="nickname" placeholder="例：さとう" maxlength="30" required></label>
-          <button class="button button-secondary button-wide" type="submit">ルームに参加する <span aria-hidden="true">→</span></button>
-        </form>
-        <p class="privacy-note"><span aria-hidden="true">🔒</span> アカウント登録不要。データはこの端末に保存されます。</p>
-      </section>
-
-      <section id="room-view" class="room-view" hidden>
-        <div class="room-topline">
-          <div class="room-title">
-            <span class="room-avatar" aria-hidden="true">店</span>
-            <div><p class="eyebrow">YOUR STORE ROOM</p><h1 id="room-name"></h1></div>
-          </div>
-          <button id="leave-room" class="text-button" type="button">退出</button>
-        </div>
-
-        <button id="copy-invite" class="invite-button" type="button">
-          <span class="invite-icon" aria-hidden="true">↗</span>
-          <span><strong>グループLINEに招待リンクをコピー</strong><small>リンクを共有して、みんなを招待しよう</small></span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </button>
-
-        <div class="list-heading">
-          <div><p class="eyebrow">OPEN SHIFTS</p><h2>募集中のシフト</h2></div>
-          <span id="open-count" class="count-badge">0件</span>
-        </div>
-        <div id="open-shifts" class="shift-list"></div>
-        <div id="empty-state" class="empty-state" hidden>
-          <span class="empty-illustration" aria-hidden="true">☀</span>
-          <h3>募集中のシフトはありません</h3>
-          <p>急な予定が入ったら、ここから募集できます。</p>
-        </div>
-
-        <section id="matched-section" class="matched-section" hidden>
-          <div class="list-heading matched-heading">
-            <div><p class="eyebrow">MATCHED</p><h2>交代が成立しました</h2></div>
-          </div>
-          <div id="matched-shifts" class="shift-list"></div>
-        </section>
-
-        <button id="open-post-form" class="button button-primary floating-button" type="button">
-          <span class="plus" aria-hidden="true">＋</span> 代打を募集する
-        </button>
-      </section>
-    </main>
-
-    <dialog id="post-dialog" class="dialog">
-      <form id="post-form" class="dialog-content form-stack">
-        <div class="dialog-heading">
-          <div><p class="eyebrow">NEW SHIFT</p><h2>代打を募集する</h2></div>
-          <button class="close-button" type="button" data-close-dialog aria-label="閉じる">×</button>
-        </div>
-        <label>日付<input name="date" type="date" required></label>
-        <div class="time-row">
-          <label>開始時間<input name="startTime" type="time" value="17:00" required></label>
-          <span class="time-separator">〜</span>
-          <label>終了時間<input name="endTime" type="time" value="22:00" required></label>
-        </div>
-        <label>理由
-          <select name="reason" required>
-            <option value="急用">急用</option>
-            <option value="学校・テスト">学校・テスト</option>
-            <option value="体調不良">体調不良</option>
-            <option value="予定あり">予定あり</option>
-          </select>
-        </label>
-        <label>メモ <span class="optional">任意</span><textarea name="memo" rows="3" maxlength="240" placeholder="伝えておきたいことがあれば"></textarea></label>
-        <button class="button button-primary button-wide" type="submit">募集を投稿する</button>
-      </form>
-    </dialog>
-
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

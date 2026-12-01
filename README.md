@@ -1,1 +1,29 @@
 # kawatte
+
+Google ログインで使う、シフト共有・カレンダー・給与見込みアプリです。データは Firebase Firestore の `kawatte_` プレフィックス付きコレクションに保存します。
+
+## 開発
+
+```sh
+npm install
+npm run dev
+```
+
+```sh
+npm run build
+npm test
+```
+
+Firebase 設定は `src/firebase.ts` にあります。Google ログインを有効にするには Firebase Console の Authentication で Google プロバイダを有効にし、アプリのホスト名を承認済みドメインに追加してください。
+
+## Firestore の設定
+
+デプロイ前に Firebase Console で Firestore データベースを作成し、このリポジトリの `firestore.rules` を反映してください。
+
+```sh
+npx firebase-tools deploy --only firestore:rules --project illit-7ecd4
+```
+
+このアプリが使用するコレクションは `kawatte_users`、`kawatte_rooms`、`kawatte_requests`、`kawatte_shifts` です。シフト表の解析はブラウザー内で行い、ファイル自体はアップロードしません。PDF は埋め込みテキストを先に読み取り、文字がない場合はページ画像を OCR します。
+
+シフト表は「日付・スタッフ名・開始時刻・終了時刻」を同じ行に含む形式を想定します。読み込み後に抽出結果を確認してから登録してください。
