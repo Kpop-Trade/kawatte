@@ -15,6 +15,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from "firebase/firestore";
@@ -29,7 +30,6 @@ interface Profile {
   hourlyWage: number;
   nightPremium: boolean;
   transportPerShift: number;
-  adminMode: boolean;
 }
 
 interface Room {
@@ -37,6 +37,7 @@ interface Room {
   name: string;
   ownerUid: string;
   memberUids: string[];
+  adminUids?: string[];
 }
 
 interface Shift {
@@ -71,7 +72,6 @@ const emptyProfile: Profile = {
   hourlyWage: 1200,
   nightPremium: true,
   transportPerShift: 0,
-  adminMode: false,
 };
 
 const localDateKey = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
@@ -154,7 +154,6 @@ function App() {
           hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
           nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
           transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
-          adminMode: saved.adminMode ?? false,
           updatedAt: serverTimestamp(),
         }, { merge: true });
       }
@@ -177,7 +176,16 @@ function App() {
 
     const unsubscribers = [
       onSnapshot(doc(db, "kawatte_users", user.uid), (snapshot) => {
-        if (snapshot.exists()) setProfile({ ...emptyProfile, ...snapshot.data() } as Profile);
+        if (snapshot.exists()) {
+          const saved = snapshot.data();
+          setProfile({
+            nickname: saved.nickname ?? emptyProfile.nickname,
+            displayName: saved.displayName ?? emptyProfile.displayName,
+            hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
+            nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
+            transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
+          });
+        }
       }, (reason) => setError(`プロフィール同期エラー: ${reason.message}`)),
       onSnapshot(
         query(collection(db, "kawatte_rooms"), where("memberUids", "array-contains", user.uid)),
@@ -260,6 +268,7 @@ function App() {
         name: roomName.trim(),
         ownerUid: user.uid,
         memberUids: [user.uid],
+        adminUids: [],
         createdAt: serverTimestamp(),
       });
       setRoomName("");
@@ -290,8 +299,10 @@ function App() {
       setError("開始時刻と終了時刻が同じです。");
       return;
     }
-    if (requestKind === "opening" && activeRoom.ownerUid !== user.uid && !profile.adminMode) {
-      setError("募集を作成できるのはルーム作成者か管理者モードのユーザーです。");
+    const canManageRoom = activeRoom.ownerUid === user.uid
+      || activeRoom.adminUids?.includes(user.uid) === true;
+    if (requestKind === "opening" && !canManageRoom) {
+      setError("不足枠の募集を作成できるのはルーム作成者か指定された管理者のみです。");
       return;
     }
     if (requestKind === "cover" && !shifts.some((shift) => shift.id === requestShiftId && shift.uid === user.uid)) {
@@ -318,6 +329,36 @@ function App() {
       setRequestKind("opening");
       setRequestShiftId("");
     }, requestKind === "cover" ? "代打募集を作成しました。" : "不足枠の募集を作成しました。");
+  };
+
+  const setRoomAdmin = (memberUid: string, makeAdmin: boolean) => {
+    if (!user || !activeRoom || activeRoom.ownerUid !== user.uid) return;
+    if (!activeRoom.memberUids.includes(memberUid)) {
+      setError("このルームのメンバーだけを管理者に指定できます。");
+      return;
+    }
+
+    const adminUids = new Set(activeRoom.adminUids ?? []);
+    if (makeAdmin) adminUids.add(memberUid);
+    else adminUids.delete(memberUid);
+    void runAction(async () => {
+      await setDoc(doc(db, "kawatte_rooms", activeRoom.id), {
+        adminUids: [...adminUids],
+      }, { merge: true });
+    }, makeAdmin ? "ルーム管理者を追加しました。" : "ルーム管理者を解除しました。");
+  };
+
+  const closeRequest = (requestItem: ShiftRequest) => {
+    if (!user || !activeRoom) return;
+    const canManageRoom = activeRoom.ownerUid === user.uid
+      || activeRoom.adminUids?.includes(user.uid) === true;
+    if (!canManageRoom) {
+      setError("募集を終了できるのはルーム作成者か指定された管理者のみです。");
+      return;
+    }
+    void runAction(async () => {
+      await updateDoc(doc(db, "kawatte_requests", requestItem.id), { status: "closed" });
+    }, "募集を終了しました。");
   };
 
   const acceptRequest = (requestItem: ShiftRequest) => {
@@ -358,22 +399,14 @@ function App() {
     if (!user) return;
     void runAction(async () => {
       await setDoc(doc(db, "kawatte_users", user.uid), {
-        ...profile,
+        nickname: profile.nickname,
+        displayName: profile.displayName,
         hourlyWage: Math.max(0, Number(profile.hourlyWage) || 0),
+        nightPremium: profile.nightPremium,
         transportPerShift: Math.max(0, Number(profile.transportPerShift) || 0),
         updatedAt: serverTimestamp(),
       }, { merge: true });
     }, "設定を保存しました。");
-  };
-
-  const toggleAdmin = () => {
-    if (!user) return;
-    void runAction(async () => {
-      await setDoc(doc(db, "kawatte_users", user.uid), {
-        adminMode: !profile.adminMode,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-    }, profile.adminMode ? "管理者モードを解除しました。" : "管理者モードを有効にしました。");
   };
 
   const addParsedShifts = () => {
@@ -582,6 +615,33 @@ function App() {
                     <div><strong>{activeRoom.name}</strong><span>招待コード: {activeRoom.id}</span></div>
                     <button className="text-button" onClick={() => void navigator.clipboard.writeText(activeRoom.id).then(() => setNotice("招待コードをコピーしました。")).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "コピーに失敗しました。"))}>コードをコピー</button>
                   </div>
+                  {activeRoom.ownerUid === user.uid && (
+                    <section className="room-admins">
+                      <div className="panel-heading">
+                        <div><p className="eyebrow">ROOM ADMINS</p><h3>管理者を指定</h3></div>
+                      </div>
+                      <p className="small-text muted">ルーム作成者のみが指定できます。メンバーごとに管理者権限を設定します。</p>
+                      <div className="member-list">
+                        {activeRoom.memberUids.map((memberUid) => {
+                          const isAdmin = activeRoom.adminUids?.includes(memberUid) ?? false;
+                          return (
+                            <div className="member-row" key={memberUid}>
+                              <code>{memberUid}</code>
+                              {memberUid === activeRoom.ownerUid
+                                ? <span className="tag">作成者</span>
+                                : <button
+                                  className="text-button"
+                                  disabled={busy}
+                                  onClick={() => setRoomAdmin(memberUid, !isAdmin)}
+                                >
+                                  {isAdmin ? "管理者を解除" : "管理者に指定"}
+                                </button>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
                   <div className="request-list">
                     {requests.length ? requests.map((item) => {
                       const remaining = Math.max(0, item.totalSlots - item.assignedUids.length);
@@ -590,7 +650,10 @@ function App() {
                         <article className="request-card" key={item.id}>
                           <div className="request-date"><strong>{item.date.slice(5).replace("-", "/")}</strong><span>{item.start}–{item.end}</span></div>
                           <div className="request-info"><h3>{item.kind === "cover" ? "代打募集" : item.memo || "シフトの不足枠"}</h3><p>{remaining ? `あと ${remaining} 名募集` : "募集終了"} · 参加 {item.assignedUids.length}/{item.totalSlots} 名</p></div>
-                          <button className="primary-button compact" disabled={busy || !remaining || joined} onClick={() => acceptRequest(item)}>{joined ? "参加済み" : remaining ? "代打を引き受ける" : "終了"}</button>
+                          {remaining > 0 && <button className="primary-button compact" disabled={busy || joined} onClick={() => acceptRequest(item)}>{joined ? "参加済み" : "代打を引き受ける"}</button>}
+                          {(activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid)) && item.status === "open" && (
+                            <button className="text-button" disabled={busy} onClick={() => closeRequest(item)}>募集を終了</button>
+                          )}
                         </article>
                       );
                     }) : <EmptyState title="募集中のシフトはありません" detail="不足枠の募集はここに表示されます。" />}
@@ -611,7 +674,7 @@ function App() {
                   <button className="secondary-button" disabled={busy}>ルームに参加</button>
                 </form>
               </section>
-              {activeRoom && ((activeRoom.ownerUid === user.uid || profile.adminMode) || requestKind === "cover") && (
+              {activeRoom && ((activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid)) || requestKind === "cover") && (
                 <section className="panel">
                   <p className="eyebrow">{requestKind === "cover" ? "CREATE COVER REQUEST" : "CREATE OPENING"}</p><h2>{requestKind === "cover" ? "代打を募集" : "不足枠を募集"}</h2>
                   <form className="form-stack" onSubmit={createRequest}>
@@ -672,9 +735,8 @@ function App() {
               </form>
             </div>
             <aside className="panel admin-panel">
-              <p className="eyebrow">ADMIN MODE</p><h2>管理者モード</h2>
-              <p className="muted">ルーム作成者は常に募集を作成できます。管理者モードを有効にすると、参加中のルームでも不足枠を作成できます。</p>
-              <button className={profile.adminMode ? "secondary-button full-width" : "primary-button full-width"} disabled={busy} onClick={toggleAdmin}>{profile.adminMode ? "管理者モードを解除" : "管理者モードを有効にする"}</button>
+              <p className="eyebrow">ROOM PERMISSIONS</p><h2>ルーム管理者</h2>
+              <p className="muted">管理者権限はルームごとに作成者が指定します。ユーザー自身が管理者モードを有効にすることはできません。</p>
               <div className="privacy-note"><strong>データの保存先</strong><p className="small-text muted">プロフィール・ルーム・募集・自分のシフトは Firestore に保存され、ログイン中はリアルタイムで同期されます。</p></div>
             </aside>
           </section>

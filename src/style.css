@@ -99,6 +99,12 @@ h1, h2, h3, p { margin-top: 0; }
 .room-code div { display: grid; gap: 4px; }
 .room-code strong { font-size: 13px; }
 .room-code span { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.room-admins { margin-top: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 11px; background: #fcfcff; }
+.room-admins .panel-heading { margin-bottom: 8px; }
+.room-admins .panel-heading h3 { font-size: 13px; }
+.member-list { display: grid; gap: 7px; margin-top: 12px; }
+.member-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.member-row code { min-width: 0; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; }
 .request-list { display: grid; gap: 10px; margin-top: 16px; }
 .request-card { display: flex; align-items: center; gap: 16px; padding: 15px; border: 1px solid var(--line); border-radius: 11px; }
 .request-date { min-width: 62px; display: grid; gap: 4px; text-align: center; }
