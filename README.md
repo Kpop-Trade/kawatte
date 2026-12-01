@@ -14,6 +14,8 @@ npm run build
 npm test
 ```
 
+GitHub Pages は `main` への push 時に GitHub Actions から自動デプロイされます。Vite のビルド成果物は `dist/` に生成され、`https://kpop-trade.github.io/kawatte/` のパスに合わせたアセット URL で配信されます。リポジトリの **Settings → Pages → Build and deployment → Source** は **GitHub Actions** に設定してください。
+
 Firebase 設定は `src/firebase.ts` にあります。Google ログインを有効にするには Firebase Console の Authentication で Google プロバイダを有効にし、アプリのホスト名を承認済みドメインに追加してください。
 
 ## Firestore の設定
