@@ -20,10 +20,11 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
-import { auth, db, functions, googleProvider } from "./firebase";
+import { auth, authPersistenceReady, db, functions, googleProvider } from "./firebase";
+import { isRoomAdmin } from "./roomAccess";
 import type { ParsedShift } from "./shiftParser";
 
-type AppTab = "calendar" | "board" | "import" | "settings";
+type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-import" | "admin-room";
 
 interface Profile {
   nickname: string;
@@ -117,6 +118,7 @@ function App() {
   const [activeRoomId, setActiveRoomId] = useState("");
   const [tab, setTab] = useState<AppTab>("calendar");
   const [loading, setLoading] = useState(true);
+  const [roomsLoaded, setRoomsLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -127,8 +129,6 @@ function App() {
   const [requestEnd, setRequestEnd] = useState("22:00");
   const [requestSlots, setRequestSlots] = useState(1);
   const [requestMemo, setRequestMemo] = useState("");
-  const [requestKind, setRequestKind] = useState<"opening" | "cover">("opening");
-  const [requestShiftId, setRequestShiftId] = useState("");
   const [month, setMonth] = useState(() => new Date());
   const [selectedDate, setSelectedDate] = useState(today());
   const [parsed, setParsed] = useState<ParsedShift[]>([]);
@@ -137,43 +137,68 @@ function App() {
   const [fileProgress, setFileProgress] = useState("");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
-  useEffect(() => onAuthStateChanged(auth, async (currentUser) => {
-    setUser(currentUser);
-    setLoading(true);
-    setError("");
-    if (!currentUser) {
-      setLoading(false);
-      return;
-    }
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = () => {};
+    void authPersistenceReady.then(() => {
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+        if (!active) return;
+        setRoomsLoaded(false);
+        setUser(currentUser);
+        setLoading(true);
+        setError("");
+        if (!currentUser) {
+          setLoading(false);
+          return;
+        }
 
-    try {
-      const profileRef = doc(db, "kawatte_users", currentUser.uid);
-      const snapshot = await getDoc(profileRef);
-      if (!snapshot.exists()) {
-        await setDoc(profileRef, {
-          ...emptyProfile,
-          displayName: currentUser.displayName ?? "",
-          nickname: currentUser.displayName ?? currentUser.email?.split("@")[0] ?? "ユーザー",
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const saved = snapshot.data();
-        await setDoc(profileRef, {
-          displayName: saved.displayName ?? currentUser.displayName ?? "",
-          nickname: saved.nickname ?? currentUser.displayName ?? currentUser.email?.split("@")[0] ?? "ユーザー",
-          hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
-          nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
-          transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
+        try {
+          const profileRef = doc(db, "kawatte_users", currentUser.uid);
+          const snapshot = await getDoc(profileRef);
+          if (!snapshot.exists()) {
+            await setDoc(profileRef, {
+              ...emptyProfile,
+              displayName: currentUser.displayName ?? "",
+              nickname: currentUser.displayName ?? currentUser.email?.split("@")[0] ?? "ユーザー",
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const saved = snapshot.data();
+            await setDoc(profileRef, {
+              displayName: saved.displayName ?? currentUser.displayName ?? "",
+              nickname: saved.nickname ?? currentUser.displayName ?? currentUser.email?.split("@")[0] ?? "ユーザー",
+              hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
+              nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
+              transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
+              updatedAt: serverTimestamp(),
+            }, { merge: true });
+          }
+        } catch (reason) {
+          if (active) {
+            setError(reason instanceof Error ? reason.message : "ユーザープロフィールを読み込めませんでした。");
+          }
+        } finally {
+          if (active) setLoading(false);
+        }
+      }, (reason) => {
+        if (active) {
+          setError(`認証状態を復元できませんでした: ${reason.message}`);
+          setLoading(false);
+        }
+      });
+    }).catch((reason: unknown) => {
+      if (active) {
+        setError(reason instanceof Error ? reason.message : "ログイン状態を保存できませんでした。");
+        setLoading(false);
       }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "ユーザープロフィールを読み込めませんでした。");
-    } finally {
-      setLoading(false);
-    }
-  }), []);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     if (!user) {
@@ -200,8 +225,14 @@ function App() {
       }, (reason) => setError(`プロフィール同期エラー: ${reason.message}`)),
       onSnapshot(
         query(collection(db, "kawatte_rooms"), where("memberUids", "array-contains", user.uid)),
-        (snapshot) => setRooms(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as Room)),
-        (reason) => setError(`ルーム同期エラー: ${reason.message}`),
+        (snapshot) => {
+          setRooms(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }) as Room));
+          setRoomsLoaded(true);
+        },
+        (reason) => {
+          setError(`ルーム同期エラー: ${reason.message}`);
+          setRoomsLoaded(true);
+        },
       ),
       onSnapshot(
         query(collection(db, "kawatte_shifts"), where("uid", "==", user.uid)),
@@ -233,6 +264,9 @@ function App() {
   }, [rooms, activeRoomId]);
 
   const activeRoom = rooms.find((room) => room.id === activeRoomId);
+  const canManageActiveRoom = isRoomAdmin(activeRoom, user?.uid);
+  const adminRooms = rooms.filter((room) => isRoomAdmin(room, user?.uid));
+  const isAdminView = tab.startsWith("admin-");
   const currentMonth = monthKey(month);
   const monthlyShifts = shifts.filter((shift) => shift.date.startsWith(currentMonth));
   const monthlyPay = useMemo(() => {
@@ -251,6 +285,10 @@ function App() {
     return { ...totals, total };
   }, [monthlyShifts, profile.hourlyWage, profile.nightPremium, profile.transportPerShift]);
 
+  useEffect(() => {
+    if (isAdminView && !canManageActiveRoom) setTab("calendar");
+  }, [isAdminView, canManageActiveRoom]);
+
   const runAction = async (action: () => Promise<void>, successMessage?: string) => {
     setBusy(true);
     setError("");
@@ -263,6 +301,16 @@ function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const openAdminView = () => {
+    const room = adminRooms[0];
+    if (!room) {
+      setError("管理者権限のある店舗がありません。");
+      return;
+    }
+    setActiveRoomId(room.id);
+    setTab("admin-requests");
   };
 
   const handleLogin = () => runAction(async () => {
@@ -306,18 +354,12 @@ function App() {
   const createRequest = (event: FormEvent) => {
     event.preventDefault();
     if (!user || !activeRoom) return;
-    if (requestEnd === requestStart) {
-      setError("開始時刻と終了時刻が同じです。");
-      return;
-    }
-    const canManageRoom = activeRoom.ownerUid === user.uid
-      || activeRoom.adminUids?.includes(user.uid) === true;
-    if (requestKind === "opening" && !canManageRoom) {
+    if (!canManageActiveRoom) {
       setError("不足枠の募集を作成できるのはルーム作成者か指定された管理者のみです。");
       return;
     }
-    if (requestKind === "cover" && !shifts.some((shift) => shift.id === requestShiftId && shift.uid === user.uid)) {
-      setError("代打募集の対象シフトを確認できませんでした。");
+    if (requestEnd === requestStart) {
+      setError("開始時刻と終了時刻が同じです。");
       return;
     }
     void runAction(async () => {
@@ -325,8 +367,7 @@ function App() {
         roomId: activeRoom.id,
         ownerUid: user.uid,
         requesterUid: user.uid,
-        kind: requestKind,
-        ...(requestKind === "cover" ? { coverShiftId: requestShiftId } : {}),
+        kind: "opening",
         date: requestDate,
         start: requestStart,
         end: requestEnd,
@@ -337,9 +378,7 @@ function App() {
         createdAt: serverTimestamp(),
       });
       setRequestMemo("");
-      setRequestKind("opening");
-      setRequestShiftId("");
-    }, requestKind === "cover" ? "代打募集を作成しました。" : "不足枠の募集を作成しました。");
+    }, "不足枠の募集を作成しました。");
   };
 
   const setRoomAdmin = (memberUid: string, makeAdmin: boolean) => {
@@ -361,9 +400,7 @@ function App() {
 
   const closeRequest = (requestItem: ShiftRequest) => {
     if (!user || !activeRoom) return;
-    const canManageRoom = activeRoom.ownerUid === user.uid
-      || activeRoom.adminUids?.includes(user.uid) === true;
-    if (!canManageRoom) {
+    if (!canManageActiveRoom) {
       setError("募集を終了できるのはルーム作成者か指定された管理者のみです。");
       return;
     }
@@ -402,7 +439,7 @@ function App() {
           createdAt: serverTimestamp(),
         });
       });
-    }, "代打を引き受けました。");
+    }, requestItem.kind === "cover" ? "代打に応募しました。" : "シフトに応募しました。");
   };
 
   const saveProfile = (event: FormEvent) => {
@@ -421,7 +458,10 @@ function App() {
   };
 
   const addParsedShifts = () => {
-    if (!user) return;
+    if (!user || !canManageActiveRoom) {
+      setError("シフトの登録はルーム作成者か指定された管理者のみ行えます。");
+      return;
+    }
     const aliases = [profile.nickname, profile.displayName, user.displayName ?? ""]
       .map(normalizeName)
       .filter((name) => name.length >= 2);
@@ -473,6 +513,10 @@ function App() {
 
   const loadFiles = async (selectedFiles: File[]) => {
     if (!selectedFiles.length) return;
+    if (!canManageActiveRoom) {
+      setError("シフト表の読み込みはルーム作成者か指定された管理者のみ行えます。");
+      return;
+    }
     setSelectedFiles(selectedFiles);
     setFileName(selectedFiles.map((file) => file.name).join("、"));
     setFileBusy(true);
@@ -521,6 +565,10 @@ function App() {
 
   const loadFilesWithLocalOcr = async () => {
     if (!selectedFiles.length) return;
+    if (!canManageActiveRoom) {
+      setError("シフト表の読み込みはルーム作成者か指定された管理者のみ行えます。");
+      return;
+    }
     setFileBusy(true);
     setFileProgress("ブラウザー内でOCRしています...");
     setError("");
@@ -580,17 +628,7 @@ function App() {
     setNotice("サンプルを表示しました（AI解析は行っていません）。名前が一致する行だけ登録されます。");
   };
 
-  const startCoverRequest = (shift: Shift) => {
-    setRequestKind("cover");
-    setRequestShiftId(shift.id);
-    setRequestDate(shift.date);
-    setRequestStart(shift.start);
-    setRequestEnd(shift.end);
-    setRequestMemo(shift.memo ?? "代打を募集します");
-    setTab("board");
-  };
-
-  if (loading) {
+  if (loading || (user && !roomsLoaded)) {
     return <main className="loading-screen"><span className="spinner" />読み込み中...</main>;
   }
 
@@ -613,7 +651,7 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${isAdminView ? " admin-shell" : ""}`}>
       <header className="topbar">
         <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setTab("calendar"); }}>
           <span className="brand-mark small">k</span><span>kawatte</span>
@@ -628,25 +666,61 @@ function App() {
       <main className="content">
         <section className="welcome">
           <div>
-            <p className="eyebrow">{new Intl.DateTimeFormat("ja-JP", { dateStyle: "full" }).format(new Date())}</p>
-            <h1>おかえりなさい、{profile.nickname || "ユーザー"}さん</h1>
-            <p className="muted">今日の予定と今月の働き方をチェックしましょう。</p>
+            <p className="eyebrow">{isAdminView ? "ADMINISTRATOR" : new Intl.DateTimeFormat("ja-JP", { dateStyle: "full" }).format(new Date())}</p>
+            <h1>{isAdminView ? "店舗管理" : `おかえりなさい、${profile.nickname || "ユーザー"}さん`}</h1>
+            <p className="muted">{isAdminView ? "募集とシフト表の登録を管理します。" : "自分のシフト・カレンダー・応募を確認できます。"}</p>
           </div>
-          <button className="secondary-button" onClick={() => setTab("import")}>＋ シフト表を読み込む</button>
         </section>
 
         {error && <div className="alert error" role="alert">{error}<button onClick={() => setError("")}>閉じる</button></div>}
         {notice && <div className="alert success" role="status">{notice}<button onClick={() => setNotice("")}>閉じる</button></div>}
 
+        {rooms.length === 0 ? (
+          <section className="onboarding">
+            <div className="onboarding-heading">
+              <p className="eyebrow">GET STARTED</p>
+              <h2>利用方法を選択</h2>
+              <p className="muted">店舗スタッフとして参加するか、新しい店舗の管理者になります。</p>
+            </div>
+            <div className="onboarding-grid">
+              <div className="panel">
+                <p className="eyebrow">STAFF ACCESS</p><h2>スタッフとして参加</h2>
+                <p className="muted">店舗管理者から共有された招待コードを入力してください。</p>
+                <form className="form-stack" onSubmit={joinRoom}>
+                  <label className="field"><span>招待コード</span><input value={joinCode} onChange={(event) => setJoinCode(event.target.value)} placeholder="共有されたコードを入力" required /></label>
+                  <button className="primary-button" disabled={busy}>店舗に参加</button>
+                </form>
+              </div>
+              <div className="panel">
+                <p className="eyebrow">STORE ADMIN</p><h2>管理者として店舗を作成</h2>
+                <p className="muted">新規ルームの作成者には、その店舗の管理者権限が付与されます。</p>
+                <form className="form-stack" onSubmit={createRoom}>
+                  <label className="field"><span>店舗名</span><input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="例：カフェ渋谷店" required /></label>
+                  <button className="secondary-button" disabled={busy}>店舗を作成</button>
+                </form>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
         <nav className="tabs" aria-label="メインメニュー">
-          {([
-            ["calendar", "マイカレンダー"],
-            ["board", "シフト募集"],
-            ["import", "シフト表"],
-            ["settings", "設定"],
-          ] as [AppTab, string][]).map(([id, label]) => (
+          {(isAdminView
+            ? [
+              ["admin-requests", "募集管理"],
+              ["admin-import", "シフト取込"],
+              ["admin-room", "ルーム設定"],
+            ] as [AppTab, string][]
+            : [
+              ["calendar", "マイカレンダー"],
+              ["requests", "募集に応募"],
+              ["settings", "プロフィール・給与"],
+            ] as [AppTab, string][]
+          ).map(([id, label]) => (
             <button key={id} className={tab === id ? "tab active" : "tab"} onClick={() => setTab(id)}>{label}</button>
           ))}
+          {isAdminView
+            ? <button className="tab role-switch" onClick={() => setTab("calendar")}>スタッフ画面へ</button>
+            : adminRooms.length > 0 && <button className="tab role-switch" onClick={openAdminView}>管理者画面へ</button>}
         </nav>
 
         {tab === "calendar" && (
@@ -668,7 +742,6 @@ function App() {
                     <div className="day-shift" key={shift.id}>
                       <span className="shift-time">{shift.start} – {shift.end}</span>
                       <span className="tag">{shift.source === "cover" ? "代打" : "取り込み"}</span>
-                      <button className="text-button" onClick={() => startCoverRequest(shift)}>代打を募集</button>
                     </div>
                   ))
                 ) : <p className="muted small-text">この日のシフトはありません。</p>}
@@ -689,104 +762,83 @@ function App() {
           </section>
         )}
 
-        {tab === "board" && (
+        {tab === "requests" && (
           <section className="board-layout">
             <div className="panel">
-              <div className="panel-heading"><div><p className="eyebrow">SHIFT BOARD</p><h2>不足枠の募集</h2></div></div>
-              {rooms.length > 0 && (
-                <label className="field room-select">
-                  <span>表示するルーム</span>
-                  <select value={activeRoomId} onChange={(event) => setActiveRoomId(event.target.value)}>
-                    {rooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
-                  </select>
-                </label>
-              )}
+              <div className="panel-heading"><div><p className="eyebrow">STAFF REQUESTS</p><h2>募集中のシフトに応募</h2></div></div>
+              <label className="field room-select">
+                <span>店舗</span>
+                <select value={activeRoomId} onChange={(event) => setActiveRoomId(event.target.value)}>
+                  {rooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
+                </select>
+              </label>
               {activeRoom ? (
-                <>
-                  <div className="room-code">
-                    <div><strong>{activeRoom.name}</strong><span>招待コード: {activeRoom.id}</span></div>
-                    <button className="text-button" onClick={() => void navigator.clipboard.writeText(activeRoom.id).then(() => setNotice("招待コードをコピーしました。")).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "コピーに失敗しました。"))}>コードをコピー</button>
-                  </div>
-                  {activeRoom.ownerUid === user.uid && (
-                    <section className="room-admins">
-                      <div className="panel-heading">
-                        <div><p className="eyebrow">ROOM ADMINS</p><h3>管理者を指定</h3></div>
-                      </div>
-                      <p className="small-text muted">ルーム作成者のみが指定できます。メンバーごとに管理者権限を設定します。</p>
-                      <div className="member-list">
-                        {activeRoom.memberUids.map((memberUid) => {
-                          const isAdmin = activeRoom.adminUids?.includes(memberUid) ?? false;
-                          return (
-                            <div className="member-row" key={memberUid}>
-                              <code>{memberUid}</code>
-                              {memberUid === activeRoom.ownerUid
-                                ? <span className="tag">作成者</span>
-                                : <button
-                                  className="text-button"
-                                  disabled={busy}
-                                  onClick={() => setRoomAdmin(memberUid, !isAdmin)}
-                                >
-                                  {isAdmin ? "管理者を解除" : "管理者に指定"}
-                                </button>}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  )}
-                  <div className="request-list">
-                    {requests.length ? requests.map((item) => {
-                      const remaining = Math.max(0, item.totalSlots - item.assignedUids.length);
-                      const joined = item.assignedUids.includes(user.uid);
-                      return (
-                        <article className="request-card" key={item.id}>
-                          <div className="request-date"><strong>{item.date.slice(5).replace("-", "/")}</strong><span>{item.start}–{item.end}</span></div>
-                          <div className="request-info"><h3>{item.kind === "cover" ? "代打募集" : item.memo || "シフトの不足枠"}</h3><p>{remaining ? `あと ${remaining} 名募集` : "募集終了"} · 参加 {item.assignedUids.length}/{item.totalSlots} 名</p></div>
-                          {remaining > 0 && <button className="primary-button compact" disabled={busy || joined} onClick={() => acceptRequest(item)}>{joined ? "参加済み" : "代打を引き受ける"}</button>}
-                          {(activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid)) && item.status === "open" && (
-                            <button className="text-button" disabled={busy} onClick={() => closeRequest(item)}>募集を終了</button>
-                          )}
-                        </article>
-                      );
-                    }) : <EmptyState title="募集中のシフトはありません" detail="不足枠の募集はここに表示されます。" />}
-                  </div>
-                </>
-              ) : <EmptyState title="ルームに参加しましょう" detail="ルームを作成するか、招待コードで参加してください。" />}
+                <div className="request-list">
+                  {requests.length ? requests.map((item) => {
+                    const remaining = Math.max(0, item.totalSlots - item.assignedUids.length);
+                    const joined = item.assignedUids.includes(user.uid);
+                    return (
+                      <article className="request-card" key={item.id}>
+                        <div className="request-date"><strong>{item.date.slice(5).replace("-", "/")}</strong><span>{item.start}–{item.end}</span></div>
+                        <div className="request-info"><h3>{item.kind === "cover" ? "代打募集" : item.memo || "シフト募集"}</h3><p>{item.status === "open" && remaining ? `あと ${remaining} 名募集` : "募集終了"} · 申請 {item.assignedUids.length}/{item.totalSlots} 名</p></div>
+                        {item.status === "open" && remaining > 0 && <button className="primary-button compact" disabled={busy || joined} onClick={() => acceptRequest(item)}>{joined ? "申請済み" : item.kind === "cover" ? "代打に応募" : "シフトに応募"}</button>}
+                      </article>
+                    );
+                  }) : <EmptyState title="募集中のシフトはありません" detail="新しい募集があるとここに表示されます。" />}
+                </div>
+              ) : <EmptyState title="店舗を読み込んでいます" detail="しばらくしてから再度ご確認ください。" />}
             </div>
-            <aside className="stack">
-              <section className="panel">
-                <p className="eyebrow">ROOM</p><h2>ルームを作成・参加</h2>
-                <form className="form-stack" onSubmit={createRoom}>
-                  <label className="field"><span>新しいルーム名</span><input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="例：カフェ渋谷店" required /></label>
-                  <button className="primary-button" disabled={busy}>ルームを作成</button>
-                </form>
-                <div className="separator"><span>または</span></div>
-                <form className="form-stack" onSubmit={joinRoom}>
-                  <label className="field"><span>招待コード</span><input value={joinCode} onChange={(event) => setJoinCode(event.target.value)} placeholder="共有されたコードを入力" required /></label>
-                  <button className="secondary-button" disabled={busy}>ルームに参加</button>
-                </form>
-              </section>
-              {activeRoom && ((activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid)) || requestKind === "cover") && (
-                <section className="panel">
-                  <p className="eyebrow">{requestKind === "cover" ? "CREATE COVER REQUEST" : "CREATE OPENING"}</p><h2>{requestKind === "cover" ? "代打を募集" : "不足枠を募集"}</h2>
-                  <form className="form-stack" onSubmit={createRequest}>
-                    <label className="field"><span>日付</span><input type="date" value={requestDate} onChange={(event) => setRequestDate(event.target.value)} required /></label>
-                    <div className="form-row">
-                      <label className="field"><span>開始</span><input type="time" value={requestStart} onChange={(event) => setRequestStart(event.target.value)} required /></label>
-                      <label className="field"><span>終了</span><input type="time" value={requestEnd} onChange={(event) => setRequestEnd(event.target.value)} required /></label>
-                    </div>
-                    <label className="field"><span>募集人数</span><input type="number" min="1" max="100" value={requestSlots} onChange={(event) => setRequestSlots(Number(event.target.value))} required /></label>
-                    <label className="field"><span>メモ</span><textarea rows={2} value={requestMemo} onChange={(event) => setRequestMemo(event.target.value)} placeholder="担当や補足事項" /></label>
-                    <button className="primary-button" disabled={busy}>不足枠を募集する</button>
-                  </form>
-                  <p className="small-text muted">募集人数に達すると自動で募集終了になります。</p>
-                </section>
-              )}
+            <aside className="panel">
+              <p className="eyebrow">JOIN ANOTHER STORE</p><h2>別の店舗に参加</h2>
+              <form className="form-stack" onSubmit={joinRoom}>
+                <label className="field"><span>招待コード</span><input value={joinCode} onChange={(event) => setJoinCode(event.target.value)} placeholder="共有されたコードを入力" required /></label>
+                <button className="secondary-button" disabled={busy}>店舗に参加</button>
+              </form>
             </aside>
           </section>
         )}
 
-        {tab === "import" && (
+        {tab === "admin-requests" && canManageActiveRoom && (
+          <section className="board-layout">
+            <div className="panel">
+              <div className="panel-heading"><div><p className="eyebrow">MANAGE REQUESTS</p><h2>不足枠の募集状況</h2></div></div>
+              <label className="field room-select">
+                <span>管理する店舗</span>
+                <select value={activeRoomId} onChange={(event) => setActiveRoomId(event.target.value)}>
+                  {adminRooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
+                </select>
+              </label>
+              <div className="request-list">
+                {requests.length ? requests.map((item) => {
+                  const remaining = Math.max(0, item.totalSlots - item.assignedUids.length);
+                  return (
+                    <article className="request-card" key={item.id}>
+                      <div className="request-date"><strong>{item.date.slice(5).replace("-", "/")}</strong><span>{item.start}–{item.end}</span></div>
+                      <div className="request-info"><h3>{item.kind === "cover" ? "代打募集" : item.memo || "シフト募集"}</h3><p>{item.status === "open" && remaining ? `あと ${remaining} 名募集` : "募集終了"} · 申請 {item.assignedUids.length}/{item.totalSlots} 名</p></div>
+                      {item.status === "open" && <button className="text-button" disabled={busy} onClick={() => closeRequest(item)}>募集を終了</button>}
+                    </article>
+                  );
+                }) : <EmptyState title="募集中のシフトはありません" detail="下のフォームから不足枠を作成できます。" />}
+              </div>
+            </div>
+            <aside className="panel">
+              <p className="eyebrow">CREATE OPENING</p><h2>不足枠を募集</h2>
+              <form className="form-stack" onSubmit={createRequest}>
+                <label className="field"><span>日付</span><input type="date" value={requestDate} onChange={(event) => setRequestDate(event.target.value)} required /></label>
+                <div className="form-row">
+                  <label className="field"><span>開始</span><input type="time" value={requestStart} onChange={(event) => setRequestStart(event.target.value)} required /></label>
+                  <label className="field"><span>終了</span><input type="time" value={requestEnd} onChange={(event) => setRequestEnd(event.target.value)} required /></label>
+                </div>
+                <label className="field"><span>募集人数</span><input type="number" min="1" max="100" value={requestSlots} onChange={(event) => setRequestSlots(Number(event.target.value))} required /></label>
+                <label className="field"><span>メモ</span><textarea rows={2} value={requestMemo} onChange={(event) => setRequestMemo(event.target.value)} placeholder="担当や補足事項" /></label>
+                <button className="primary-button" disabled={busy}>不足枠を募集する</button>
+              </form>
+              <p className="small-text muted">募集人数に達すると自動で募集終了になります。</p>
+            </aside>
+          </section>
+        )}
+
+        {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
             <p className="muted">画像全体やPDF、複数のスクリーンショットを切り抜かずに Gemini AI で解析します。日付・名前・勤務時間を確認、修正してから登録できます。</p>
@@ -840,8 +892,54 @@ function App() {
           </section>
         )}
 
-        {tab === "settings" && (
+        {tab === "admin-room" && canManageActiveRoom && activeRoom && (
           <section className="settings-layout">
+            <div className="panel">
+              <p className="eyebrow">STORE ACCESS</p><h2>招待コード・管理者</h2>
+              <label className="field room-select">
+                <span>管理する店舗</span>
+                <select value={activeRoomId} onChange={(event) => setActiveRoomId(event.target.value)}>
+                  {adminRooms.map((room) => <option value={room.id} key={room.id}>{room.name}</option>)}
+                </select>
+              </label>
+              <div className="room-code">
+                <div><strong>{activeRoom.name}</strong><span>招待コード: {activeRoom.id}</span></div>
+                <button className="text-button" onClick={() => void navigator.clipboard.writeText(activeRoom.id).then(() => setNotice("招待コードをコピーしました。")).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "コピーに失敗しました。"))}>コードをコピー</button>
+              </div>
+              {activeRoom.ownerUid === user.uid && (
+                <section className="room-admins">
+                  <div className="panel-heading"><div><p className="eyebrow">ROOM ADMINS</p><h3>管理者を指定</h3></div></div>
+                  <p className="small-text muted">ルーム作成者のみが、参加済みメンバーを管理者に指定できます。</p>
+                  <div className="member-list">
+                    {activeRoom.memberUids.map((memberUid) => {
+                      const memberIsAdmin = activeRoom.adminUids?.includes(memberUid) ?? false;
+                      return (
+                        <div className="member-row" key={memberUid}>
+                          <code>{memberUid}</code>
+                          {memberUid === activeRoom.ownerUid
+                            ? <span className="tag">作成者</span>
+                            : <button className="text-button" disabled={busy} onClick={() => setRoomAdmin(memberUid, !memberIsAdmin)}>
+                              {memberIsAdmin ? "管理者を解除" : "管理者に指定"}
+                            </button>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </div>
+            <aside className="panel">
+              <p className="eyebrow">NEW STORE</p><h2>別の店舗を作成</h2>
+              <form className="form-stack" onSubmit={createRoom}>
+                <label className="field"><span>店舗名</span><input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="例：カフェ渋谷店" required /></label>
+                <button className="secondary-button" disabled={busy}>管理者として作成</button>
+              </form>
+            </aside>
+          </section>
+        )}
+
+        {tab === "settings" && (
+          <section className="settings-layout single-column">
             <div className="panel">
               <p className="eyebrow">PROFILE & PAY</p><h2>プロフィール・給与設定</h2>
               <form className="form-stack" onSubmit={saveProfile}>
@@ -852,13 +950,11 @@ function App() {
                 <label className="field"><span>交通費（1シフトあたり・円）</span><input type="number" min="0" value={profile.transportPerShift} onChange={(event) => setProfile({ ...profile, transportPerShift: Number(event.target.value) })} required /></label>
                 <button className="primary-button" disabled={busy}>設定を保存</button>
               </form>
+              <div className="privacy-note"><strong>データの保存先</strong><p className="small-text muted">プロフィールと自分のシフトは Firestore に保存され、ログイン中はリアルタイムで同期されます。</p></div>
             </div>
-            <aside className="panel admin-panel">
-              <p className="eyebrow">ROOM PERMISSIONS</p><h2>ルーム管理者</h2>
-              <p className="muted">管理者権限はルームごとに作成者が指定します。ユーザー自身が管理者モードを有効にすることはできません。</p>
-              <div className="privacy-note"><strong>データの保存先</strong><p className="small-text muted">プロフィール・ルーム・募集・自分のシフトは Firestore に保存され、ログイン中はリアルタイムで同期されます。</p></div>
-            </aside>
           </section>
+        )}
+          </>
         )}
       </main>
       <footer>kawatte <span>シフトを、もっと自分らしく。</span></footer>

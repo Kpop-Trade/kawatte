@@ -18,6 +18,12 @@ GitHub Pages は `main` への push 時に GitHub Actions から自動デプロ�
 
 Firebase 設定は `src/firebase.ts` にあります。Google ログインを有効にするには Firebase Console の Authentication で Google プロバイダを有効にし、アプリのホスト名を承認済みドメインに追加してください。
 
+## 管理者画面とスタッフ画面
+
+認証状態は Firebase Auth の `browserLocalPersistence` で保持され、再読み込み後も復元されます。復元が完了するまではログイン画面を表示しません。
+
+スタッフ画面は自分のカレンダー・給与設定と募集への応募に限定しています。シフト表の解析・登録、不足枠の作成・終了、管理者指定、招待コードの管理は管理者画面に分離し、対象ルームの作成者 (`ownerUid`) または `adminUids` に登録されたメンバーだけに表示します。最初のルームを作成したユーザーは、そのルームの作成者として管理者画面を利用できます。
+
 ## Gemini によるシフト表解析
 
 シフト表の画像/PDF解析には `asia-northeast1` の Firebase callable function と Gemini API を使います。Functions を利用する Firebase プロジェクトで請求先を有効にし、Gemini API キーを作成してから、次の手順でキーを Secret Manager に保存し、関数をデプロイしてください。

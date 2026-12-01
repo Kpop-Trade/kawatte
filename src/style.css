@@ -40,6 +40,9 @@ h1, h2, h3, p { margin-top: 0; }
 .footnote, .small-text { color: var(--muted); font-size: 12px; }
 .footnote { margin: 16px 0 0; text-align: center; }
 .app-shell { min-height: 100vh; }
+.admin-shell { background: #f7f6ff; }
+.admin-shell .topbar { border-bottom-color: #dedbff; }
+.admin-shell .brand-mark.small { background: #b65b49; }
 .topbar { height: 70px; padding: 0 max(28px, calc((100% - 1180px)/2)); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); background: #fff; }
 .brand, .account { display: flex; align-items: center; gap: 11px; }
 .brand { font-size: 17px; font-weight: 700; letter-spacing: -.04em; }
@@ -63,6 +66,7 @@ h1, h2, h3, p { margin-top: 0; }
 .tab { position: relative; padding: 0 1px 14px; border: 0; background: transparent; color: #929aa4; font-size: 13px; font-weight: 600; }
 .tab.active { color: var(--accent); }
 .tab.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--accent); content: ""; }
+.tab.role-switch { margin-left: auto; color: var(--accent-dark); }
 .panel { padding: 24px; border: 1px solid var(--line); border-radius: 14px; background: #fff; box-shadow: 0 5px 22px #222b3505; }
 .panel h2 { margin-bottom: 19px; font-size: 17px; letter-spacing: -.03em; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
@@ -93,6 +97,11 @@ h1, h2, h3, p { margin-top: 0; }
 .pay-breakdown strong { font-weight: 600; }
 .pay-panel .small-text { margin: 14px 0 20px; line-height: 1.65; }
 .board-layout, .settings-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(285px, .8fr); gap: 20px; align-items: start; }
+.settings-layout.single-column { grid-template-columns: minmax(0, 760px); }
+.onboarding-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.onboarding { max-width: 930px; margin: 0 auto; }
+.onboarding-heading { margin: 0 0 22px; text-align: center; }
+.onboarding-heading h2 { margin-bottom: 8px; font-size: 22px; }
 .stack { display: grid; gap: 18px; }
 .room-select { margin-bottom: 16px; }
 .room-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 15px; border-radius: 10px; background: #f8f8fc; }
@@ -162,7 +171,7 @@ footer { width: min(1180px, calc(100% - 48px)); margin: 0 auto; padding: 20px 0 
 footer span { margin-left: 12px; }
 
 @media (max-width: 800px) {
-  .dashboard-grid, .board-layout, .settings-layout { grid-template-columns: 1fr; }
+  .dashboard-grid, .board-layout, .settings-layout, .onboarding-grid { grid-template-columns: 1fr; }
   .welcome { align-items: flex-start; flex-direction: column; }
   .welcome h1 { font-size: 22px; }
   .topbar { padding: 0 20px; }
@@ -174,6 +183,7 @@ footer span { margin-left: 12px; }
   .login-card { padding: 32px 25px; }
   .tabs { gap: 19px; overflow-x: auto; }
   .tab { flex-shrink: 0; font-size: 12px; }
+  .tab.role-switch { margin-left: 0; }
   .calendar-panel { padding: 20px 15px; }
   .calendar-day { min-height: 49px; }
   .panel { padding: 20px; }
