@@ -19,7 +19,8 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { auth, db, googleProvider } from "./firebase";
+import { httpsCallable } from "firebase/functions";
+import { auth, db, functions, googleProvider } from "./firebase";
 import type { ParsedShift } from "./shiftParser";
 
 type AppTab = "calendar" | "board" | "import" | "settings";
@@ -81,6 +82,14 @@ const formatYen = (amount: number) =>
     Math.round(amount),
   );
 const normalizeName = (value: string) => value.toLocaleLowerCase().replace(/[\s　]/g, "");
+const isValidShiftRow = (shift: ParsedShift) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(shift.date)) return false;
+  const date = new Date(`${shift.date}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== shift.date) return false;
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(shift.start)
+    && /^([01]\d|2[0-3]):[0-5]\d$/.test(shift.end)
+    && Boolean(shift.staffName.trim());
+};
 
 function monthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -125,6 +134,8 @@ function App() {
   const [parsed, setParsed] = useState<ParsedShift[]>([]);
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [fileProgress, setFileProgress] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
   useEffect(() => onAuthStateChanged(auth, async (currentUser) => {
     setUser(currentUser);
@@ -422,6 +433,10 @@ function App() {
       setError("名前が一致するシフトがありません。設定でニックネームを確認してください。");
       return;
     }
+    if (matches.some((item) => !isValidShiftRow(item))) {
+      setError("登録対象のシフトに不正な日付・時刻・名前があります。プレビューを修正してください。");
+      return;
+    }
 
     void runAction(async () => {
       const existing = new Set(shifts.map((shift) => `${shift.date}_${shift.start}_${shift.end}`));
@@ -456,22 +471,98 @@ function App() {
     });
   };
 
-  const loadFile = async (file?: File) => {
-    if (!file) return;
-    setFileName(file.name);
+  const loadFiles = async (selectedFiles: File[]) => {
+    if (!selectedFiles.length) return;
+    setSelectedFiles(selectedFiles);
+    setFileName(selectedFiles.map((file) => file.name).join("、"));
     setFileBusy(true);
+    setFileProgress("画像全体を準備しています...");
     setError("");
     setNotice("");
+    setParsed([]);
     try {
-      const { readShiftFile } = await import("./shiftParser");
-      const result = await readShiftFile(file);
-      setParsed(result);
-      if (!result.length) setNotice("シフトを検出できませんでした。画像の鮮明さや記載形式を確認してください。");
+      const { blobToBase64, prepareShiftSheetImages } = await import("./aiShiftSheet");
+      const pages = await prepareShiftSheetImages(selectedFiles);
+      if (!pages.length) {
+        setNotice("解析できる画像がありません。");
+        return;
+      }
+
+      const parsePage = httpsCallable<
+        { mimeType: string; imageBase64: string },
+        { shifts: Omit<ParsedShift, "sourceText">[] }
+      >(functions, "parseShiftSheet");
+      const extracted: ParsedShift[] = [];
+      for (const [index, page] of pages.entries()) {
+        setFileProgress(`Gemini AIで解析中 (${index + 1}/${pages.length}): ${page.name}`);
+        const result = await parsePage({
+          mimeType: page.blob.type,
+          imageBase64: await blobToBase64(page.blob),
+        });
+        extracted.push(...result.data.shifts.map((shift) => ({
+          ...shift,
+          sourceText: page.name,
+        })));
+        setParsed([...extracted]);
+      }
+
+      if (!extracted.length) {
+        setNotice("AIは勤務シフトを検出できませんでした。画像全体が鮮明か確認してください。");
+      } else {
+        setNotice(`Gemini AIが${extracted.length}件を抽出しました。確認・修正してから登録してください。`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ファイルを解析できませんでした。");
     } finally {
       setFileBusy(false);
+      setFileProgress("");
     }
+  };
+
+  const loadFilesWithLocalOcr = async () => {
+    if (!selectedFiles.length) return;
+    setFileBusy(true);
+    setFileProgress("ブラウザー内でOCRしています...");
+    setError("");
+    setNotice("");
+    setParsed([]);
+    try {
+      const { readShiftFile } = await import("./shiftParser");
+      const extracted: ParsedShift[] = [];
+      for (const [index, file] of selectedFiles.entries()) {
+        setFileProgress(`ローカルOCR中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
+        const rows = await readShiftFile(file);
+        extracted.push(...rows.map((row) => ({ ...row, sourceText: file.name })));
+        setParsed([...extracted]);
+      }
+      setNotice(extracted.length
+        ? `ローカル解析で${extracted.length}件を抽出しました。確認・修正してから登録してください。`
+        : "ローカルOCRでシフトを検出できませんでした。");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "ローカルOCRに失敗しました。");
+    } finally {
+      setFileBusy(false);
+      setFileProgress("");
+    }
+  };
+
+  const updateParsedShift = (index: number, field: keyof ParsedShift, value: string) => {
+    setParsed((rows) => rows.map((row, rowIndex) =>
+      rowIndex === index ? { ...row, [field]: value } : row,
+    ));
+  };
+
+  const addManualShiftRow = () => {
+    setParsed((rows) => [
+      ...rows,
+      {
+        date: today(),
+        start: "09:00",
+        end: "17:00",
+        staffName: profile.nickname,
+        sourceText: "手動入力",
+      },
+    ]);
   };
 
   const showSample = () => {
@@ -479,13 +570,14 @@ function App() {
     const next = new Date(`${date1}T00:00:00`);
     next.setDate(next.getDate() + 1);
     const date2 = localDateKey(next);
+    setSelectedFiles([]);
     setFileName("サンプル解析");
     setParsed([
       { date: date1, start: "18:00", end: "22:30", staffName: profile.nickname || "山田 花子", sourceText: `${date1} ${profile.nickname || "山田 花子"} 18:00-22:30` },
       { date: date2, start: "09:00", end: "15:00", staffName: "別のスタッフ", sourceText: `${date2} 別のスタッフ 09:00-15:00` },
     ]);
     setError("");
-    setNotice("サンプルを解析しました。名前が一致する行だけ登録されます。");
+    setNotice("サンプルを表示しました（AI解析は行っていません）。名前が一致する行だけ登録されます。");
   };
 
   const startCoverRequest = (shift: Shift) => {
@@ -697,25 +789,52 @@ function App() {
         {tab === "import" && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">PDF または画像から日付・名前・勤務時間を抽出します。名前があなたの表示名またはニックネームと一致する行だけ登録できます。</p>
+            <p className="muted">画像全体やPDF、複数のスクリーンショットを切り抜かずに Gemini AI で解析します。日付・名前・勤務時間を確認、修正してから登録できます。</p>
             <label className="file-drop">
-              <span className="upload-icon">↑</span><strong>{fileBusy ? "解析中..." : "ファイルを選択"}</strong>
-              <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
-              <input type="file" accept="application/pdf,image/*" disabled={fileBusy} onChange={(event) => void loadFile(event.target.files?.[0])} />
+              <span className="upload-icon">↑</span><strong>{fileBusy ? "AIで解析中..." : "ファイルを選択"}</strong>
+              <span className="small-text muted">PDF / PNG / JPG / WEBP · 最大20画像・ページ</span>
+              <input
+                type="file"
+                accept="application/pdf,image/jpeg,image/png,image/webp"
+                multiple
+                disabled={fileBusy}
+                onChange={(event) => {
+                  void loadFiles(Array.from(event.target.files ?? []));
+                  event.target.value = "";
+                }}
+              />
             </label>
-            <button className="text-button sample-button" onClick={showSample}>動作確認用のサンプルを解析</button>
+            {fileProgress && <p className="small-text progress-text" role="status">{fileProgress}</p>}
+            <p className="privacy-disclosure">選択した画像は解析のため Google Gemini API に送信されます。確認して登録するまでFirestoreには保存されません。</p>
+            <button className="text-button sample-button" disabled={fileBusy || !selectedFiles.length} onClick={() => void loadFilesWithLocalOcr()}>選択ファイルをローカルOCRで解析（AI不使用）</button>
+            <button className="text-button sample-button" disabled={fileBusy} onClick={showSample}>サンプルを表示（AI解析なし）</button>
             {fileName && <p className="small-text muted">選択中: {fileName}</p>}
             {!!parsed.length && (
               <div className="preview">
-                <div className="panel-heading"><div><h3>解析結果</h3><p className="small-text muted">登録前に内容を確認してください。</p></div><span className="tag">{parsed.length} 件</span></div>
-                <div className="table-scroll"><table><thead><tr><th>日付</th><th>スタッフ名</th><th>時間</th><th>一致</th></tr></thead>
+                <div className="panel-heading">
+                  <div><h3>解析結果</h3><p className="small-text muted">セルを直接編集できます。不要な行は削除してください。</p></div>
+                  <span className="tag">{parsed.length} 件</span>
+                </div>
+                <div className="table-scroll"><table><thead><tr><th>日付</th><th>スタッフ名</th><th>開始</th><th>終了</th><th>一致</th><th></th></tr></thead>
                   <tbody>{parsed.map((item, index) => {
                     const aliases = [profile.nickname, profile.displayName, user.displayName ?? ""].map(normalizeName).filter((name) => name.length >= 2);
                     const staffName = normalizeName(item.staffName);
                     const matched = staffName.length >= 2 && aliases.some((alias) => staffName.includes(alias) || alias.includes(staffName));
-                    return <tr key={`${item.date}-${item.start}-${index}`}><td>{item.date}</td><td>{item.staffName}</td><td>{item.start}–{item.end}</td><td><span className={matched ? "match yes" : "match"}>{matched ? "あなた" : "対象外"}</span></td></tr>;
+                    return (
+                      <tr key={`${item.date}-${item.start}-${index}`}>
+                        <td><input aria-label="勤務日" type="date" value={item.date} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "date", event.target.value)} /></td>
+                        <td><input aria-label="スタッフ名" value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} /></td>
+                        <td><input aria-label="開始時刻" type="time" value={item.start} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "start", event.target.value)} /></td>
+                        <td><input aria-label="終了時刻" type="time" value={item.end} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "end", event.target.value)} /></td>
+                        <td><span className={matched ? "match yes" : "match"}>{matched ? "あなた" : "対象外"}</span></td>
+                        <td><button className="text-button" aria-label="行を削除" disabled={fileBusy} onClick={() => setParsed((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>削除</button></td>
+                      </tr>
+                    );
                   })}</tbody></table></div>
-                <button className="primary-button" disabled={busy} onClick={addParsedShifts}>一致するシフトを一括登録</button>
+                <div className="preview-actions">
+                  <button className="secondary-button" disabled={fileBusy} onClick={addManualShiftRow}>＋ 行を追加</button>
+                  <button className="primary-button" disabled={busy || fileBusy} onClick={addParsedShifts}>一致するシフトを登録</button>
+                </div>
               </div>
             )}
           </section>

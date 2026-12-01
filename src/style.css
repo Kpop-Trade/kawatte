@@ -134,6 +134,8 @@ h1, h2, h3, p { margin-top: 0; }
 .upload-icon { width: 35px; height: 35px; display: grid; place-items: center; border-radius: 11px; background: var(--soft); color: var(--accent); font-size: 20px; }
 .file-drop strong { font-size: 13px; }
 .sample-button { display: block; margin: 0 auto 15px; }
+.progress-text { margin: 0 0 10px; text-align: center; }
+.privacy-disclosure { margin: 12px 0; color: var(--muted); font-size: 11px; line-height: 1.6; text-align: center; }
 .preview { margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--line); }
 .preview .panel-heading { margin-bottom: 12px; }
 .preview .panel-heading h3 { font-size: 14px; }
@@ -141,6 +143,8 @@ h1, h2, h3, p { margin-top: 0; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 th, td { padding: 11px 9px; border-bottom: 1px solid #eef0f3; white-space: nowrap; }
 th { color: var(--muted); font-size: 10px; font-weight: 600; }
+td input { min-width: 115px; min-height: 34px; padding: 6px 8px; border: 1px solid #e4e7ec; border-radius: 7px; color: var(--ink); font-size: 11px; }
+.preview-actions { display: flex; justify-content: space-between; gap: 10px; }
 .match { color: #9aa1aa; font-size: 10px; }
 .match.yes { color: #3a9a72; font-weight: 600; }
 .check-field { display: flex; align-items: center; gap: 9px; color: #555e69; font-size: 12px; }

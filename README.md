@@ -18,6 +18,17 @@ GitHub Pages は `main` への push 時に GitHub Actions から自動デプロ�
 
 Firebase 設定は `src/firebase.ts` にあります。Google ログインを有効にするには Firebase Console の Authentication で Google プロバイダを有効にし、アプリのホスト名を承認済みドメインに追加してください。
 
+## Gemini によるシフト表解析
+
+シフト表の画像/PDF解析には `asia-northeast1` の Firebase callable function と Gemini API を使います。Functions を利用する Firebase プロジェクトで請求先を有効にし、Gemini API キーを作成してから、次の手順でキーを Secret Manager に保存し、関数をデプロイしてください。
+
+```sh
+npx firebase-tools functions:secrets:set GEMINI_API_KEY --project illit-7ecd4
+npx firebase-tools deploy --only functions --project illit-7ecd4
+```
+
+画像を選ぶと、全体画像（最大20枚/ページ）を Gemini API に送り、返されたシフトをプレビュー上で修正できます。API キーは Cloud Functions の Secret Manager にのみ置き、`VITE_` 環境変数やフロントエンドコードに含めないでください。Gemini API の利用料金・データ取扱いをご確認ください。画像そのものは保存せず、プレビュー確定後に抽出結果だけ Firestore へ登録します。関数が未設定・利用不可の場合は「ローカルOCRで解析」を使えます。
+
 ## Firestore の設定
 
 デプロイ前に Firebase Console で Firestore データベースを作成し、このリポジトリの `firestore.rules` を反映してください。
@@ -28,6 +39,6 @@ npx firebase-tools deploy --only firestore:rules --project illit-7ecd4
 
 不足枠募集の管理権限はルームごとに設定され、作成者が参加済みメンバーを管理者に指定できます。ユーザープロフィールの `adminMode` は権限判定に使用されません。ルール変更後は Pages のデプロイとは別に、上記コマンドで Firestore ルールを反映してください。
 
-このアプリが使用するコレクションは `kawatte_users`、`kawatte_rooms`、`kawatte_requests`、`kawatte_shifts` です。シフト表の解析はブラウザー内で行い、ファイル自体はアップロードしません。PDF は埋め込みテキストを先に読み取り、文字がない場合はページ画像を OCR します。
+このアプリが使用するコレクションは `kawatte_users`、`kawatte_rooms`、`kawatte_requests`、`kawatte_shifts` です。Gemini解析ではPDFページをブラウザー内で画像化してからGemini APIへ送信します。ローカルOCRを選んだ場合はPDFの埋め込みテキストを先に読み取り、必要に応じてTesseract.jsでOCRします。
 
-シフト表は「日付・スタッフ名・開始時刻・終了時刻」を同じ行に含む形式を想定します。読み込み後に抽出結果を確認してから登録してください。
+抽出結果は登録前にプレビューで修正できます。日付・スタッフ名・開始時刻・終了時刻を確認し、本人に一致する行だけ登録してください。
