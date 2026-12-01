@@ -1,0 +1,10 @@
+{
+  "name": "かわって｜シフト交代マッチング",
+  "short_name": "かわって",
+  "description": "アルバイトのシフト代打・交代をかんたんにマッチング",
+  "lang": "ja",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f8fc",
+  "theme_color": "#f5f8fc"
+}
