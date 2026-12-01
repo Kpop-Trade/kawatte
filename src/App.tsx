@@ -76,6 +76,14 @@ const emptyProfile: Profile = {
   transportPerShift: 0,
 };
 
+function describeError(reason: unknown, fallback: string) {
+  const message = reason instanceof Error ? reason.message : "";
+  if (/insufficient permissions|permission-denied/i.test(message)) {
+    return "参加に必要な権限がありませんでした。通信を確認して、もう一度お試しください。";
+  }
+  return message || fallback;
+}
+
 const localDateKey = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 const today = () => localDateKey(new Date());
 const formatYen = (amount: number) =>
@@ -177,7 +185,7 @@ function App() {
           }
         } catch (reason) {
           if (active) {
-            setError(reason instanceof Error ? reason.message : "ユーザープロフィールを読み込めませんでした。");
+            setError(describeError(reason, "ユーザープロフィールを読み込めませんでした。"));
           }
         } finally {
           if (active) setLoading(false);
@@ -297,7 +305,7 @@ function App() {
       await action();
       if (successMessage) setNotice(successMessage);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "処理に失敗しました。");
+      setError(describeError(reason, "処理に失敗しました。"));
     } finally {
       setBusy(false);
     }
@@ -339,14 +347,19 @@ function App() {
     event.preventDefault();
     if (!user || !joinCode.trim()) return;
     void runAction(async () => {
-      const roomRef = doc(db, "kawatte_rooms", joinCode.trim());
-      const snapshot = await getDoc(roomRef);
-      if (!snapshot.exists()) throw new Error("その招待コードのルームが見つかりません。");
-      const memberUids = snapshot.data().memberUids as string[];
-      if (!memberUids.includes(user.uid)) {
-        await setDoc(roomRef, { memberUids: arrayUnion(user.uid) }, { merge: true });
-      }
-      setActiveRoomId(roomRef.id);
+      const roomId = joinCode.trim();
+      const roomRef = doc(db, "kawatte_rooms", roomId);
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(roomRef);
+        if (!snapshot.exists()) throw new Error("その招待コードのルームが見つかりません。");
+        const memberUids = Array.isArray(snapshot.data().memberUids)
+          ? snapshot.data().memberUids as string[]
+          : [];
+        if (!memberUids.includes(user.uid)) {
+          transaction.update(roomRef, { memberUids: [...memberUids, user.uid] });
+        }
+      });
+      setActiveRoomId(roomId);
       setJoinCode("");
     }, "ルームに参加しました。");
   };

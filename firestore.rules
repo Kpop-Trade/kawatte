@@ -1,4 +1,6 @@
 rules_version = '2';
+// このファイル単体を illit-7ecd4 へデプロイしないこと。
+// 本番は Kpop-Trade/- の firestore.rules に同じ kawatte ルールをマージして配信する。
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
