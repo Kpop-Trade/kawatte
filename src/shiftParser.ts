@@ -73,16 +73,16 @@ async function prepareImage(file: File): Promise<HTMLCanvasElement | File> {
   const pixels = image.data;
   for (let index = 0; index < pixels.length; index += 4) {
     const gray = pixels[index]! * 0.299 + pixels[index + 1]! * 0.587 + pixels[index + 2]! * 0.114;
-    const stretched = Math.max(0, Math.min(255, (gray - 128) * 1.4 + 128));
-    pixels[index] = stretched;
-    pixels[index + 1] = stretched;
-    pixels[index + 2] = stretched;
+    const value = gray > 188 ? 255 : Math.max(0, Math.min(255, (gray - 28) * 1.5));
+    pixels[index] = value;
+    pixels[index + 1] = value;
+    pixels[index + 2] = value;
   }
   context.putImageData(image, 0, 0);
   return canvas;
 }
 
-const IMAGE_EDGE = 1100;
+const IMAGE_EDGE = 1600;
 
 function wordsFromTsv(tsv: string): ShiftWord[] {
   return tsv.split("\n").slice(1).flatMap((line) => {
@@ -94,9 +94,26 @@ function wordsFromTsv(tsv: string): ShiftWord[] {
     const y0 = Number(parts[7]);
     const width = Number(parts[8]);
     const height = Number(parts[9]);
-    if (!text || confidence < 30 || [x0, y0, width, height].some((value) => Number.isNaN(value))) return [];
+    if (!text || confidence < 15 || [x0, y0, width, height].some((value) => Number.isNaN(value))) return [];
     return [{ text, x0, y0, x1: x0 + width, y1: y0 + height }];
   });
+}
+
+function linesFromTsv(tsv: string): string {
+  return tsv.split("\n").slice(1).flatMap((line) => {
+    const parts = line.split("\t");
+    if (parts[0] !== "4") return [];
+    const text = parts.slice(11).join("\t").trim();
+    return text ? [text] : [];
+  }).join("\n");
+}
+
+function shiftsFromRecognition(text: string, tsv: string): ParsedShift[] {
+  return mergeShifts([
+    parseShiftText(text),
+    parseShiftText(linesFromTsv(tsv)),
+    parseShiftWords(wordsFromTsv(tsv)),
+  ]);
 }
 
 function progressLabel(status: string, progress: number): string {
@@ -115,25 +132,34 @@ async function recognizeSource(
     const timer = setTimeout(() => {
       reject(new Error("読み取りに時間がかかりすぎたため中断しました。表が大きく写る写真でもう一度お試しください。"));
     }, 60_000);
+    const started = Date.now();
     const fail = (reason: unknown) => {
       clearTimeout(timer);
       reject(reason instanceof Error ? reason : new Error("ファイルを読み取れませんでした。"));
     };
+    const read = (created: Awaited<ReturnType<typeof createWorker>>, mode: PSM) => (
+      created.setParameters({
+        tessedit_pageseg_mode: mode,
+        user_defined_dpi: "300",
+        preserve_interword_spaces: "1",
+      }).then(() => created.recognize(source, {}, { text: true, tsv: true }))
+        .then((recognized) => shiftsFromRecognition(recognized.data.text, recognized.data.tsv ?? ""))
+    );
     createWorker("jpn", 1, {
       logger: (message) => {
         if (!finished) onProgress?.(progressLabel(message.status, message.progress ?? 0));
       },
-    }).then((created) => {
+    }).then(async (created) => {
       worker = created;
-      return created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
-        .then(() => created.recognize(source, {}, { text: true, tsv: true }));
-    }).then((recognized) => {
-      if (!recognized) return;
+      const first = await read(created, PSM.AUTO);
+      if (first.length || Date.now() - started > 25_000) return first;
+      onProgress?.("もう一度、表として読み取っています...");
+      const second = await read(created, PSM.SINGLE_BLOCK);
+      return second.length ? second : first;
+    }).then((shifts) => {
+      if (!shifts) return;
       clearTimeout(timer);
-      resolve(mergeShifts([
-        parseShiftText(recognized.data.text),
-        parseShiftWords(wordsFromTsv(recognized.data.tsv ?? "")),
-      ]));
+      resolve(shifts);
     }).catch(fail);
   }).finally(() => {
     finished = true;

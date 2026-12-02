@@ -39,13 +39,13 @@ function groupRows(words: ShiftWord[]): ShiftWord[][] {
 function headerColumns(row: ShiftWord[], hint: { year: number; month: number }) {
   const explicit = row.flatMap((word) => {
     const compact = normalizeShiftText(word.text).replace(/\s+/g, "");
-    if (/^\d{1,2}(?:[（(][月火水木金土日][)）])?$/.test(compact)) return [];
+    if (/^\d{1,2}日?(?:[（(][月火水木金土日][)）])?$/.test(compact)) return [];
     const date = datesInText(compact, hint)[0];
     return date ? [{ date, x: (word.x0 + word.x1) / 2 }] : [];
   });
   if (explicit.length >= 2) return explicit;
   const bare = row.flatMap((word) => {
-    const match = normalizeShiftText(word.text).replace(/\s+/g, "").match(/^(\d{1,2})(?:[（(][月火水木金土日][)）])?$/);
+    const match = normalizeShiftText(word.text).replace(/\s+/g, "").match(/^(\d{1,2})日?(?:[（(][月火水木金土日][)）])?$/);
     const day = match ? Number(match[1]) : 0;
     const date = day >= 1 && day <= 31 ? formatShiftDate(hint.year, hint.month, day) : null;
     return date ? [{ date, x: (word.x0 + word.x1) / 2, day }] : [];
@@ -65,8 +65,28 @@ function columnOf(word: ShiftWord, centers: number[]): number {
   });
 }
 
+function mergeDateWords(words: ShiftWord[]): ShiftWord[] {
+  const sorted = [...words].sort((first, second) => first.y0 - second.y0 || first.x0 - second.x0);
+  const merged: ShiftWord[] = [];
+  for (const word of sorted) {
+    const previous = merged.at(-1);
+    const previousText = previous ? normalizeShiftText(previous.text).replace(/\s+/g, "") : "";
+    const text = normalizeShiftText(word.text).replace(/\s+/g, "");
+    const sameRow = previous
+      ? Math.abs((previous.y0 + previous.y1) / 2 - (word.y0 + word.y1) / 2) <= Math.max(10, word.y1 - word.y0)
+      : false;
+    if (previous && sameRow && word.x0 - previous.x1 < 36 && /^\d{1,2}月$/.test(previousText) && /^\d{1,2}日?$/.test(text)) {
+      previous.text = `${previousText}${text.endsWith("日") ? text : `${text}日`}`;
+      previous.x1 = word.x1;
+      continue;
+    }
+    merged.push({ ...word });
+  }
+  return merged;
+}
+
 export function parseShiftWords(words: ShiftWord[]): ParsedShift[] {
-  const rows = groupRows(words);
+  const rows = groupRows(mergeDateWords(words));
   if (!rows.length) return [];
   const hint = monthHintFrom(words.map((word) => word.text).join(" "));
   let headerIndex = -1;

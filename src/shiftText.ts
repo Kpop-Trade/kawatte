@@ -13,8 +13,12 @@ export function normalizeShiftText(value: string): string {
     .replace(FULLWIDTH_DIGITS, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
     .replace(/[．。]/g, ".")
     .replace(/：/g, ":")
+    .replace(/／/g, "/")
+    .replace(/[；;]/g, ":")
     .replace(/[〜～－−–—]/g, "-")
-    .replace(/　/g, " ");
+    .replace(/　/g, " ")
+    .replace(/(?<=\d)\s*ー\s*(?=\d)/g, "-")
+    .replace(/(?<=[\d:.])[OoＯ]|[OoＯ](?=[\d:.])/g, "0");
 }
 
 export function formatShiftDate(year: number, month: number, day: number): string | null {
@@ -67,6 +71,12 @@ function clock(hourText: string, minuteText = "00"): string | null {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
+function clockFromCompact(value: string): string | null {
+  if (value.length === 3) return clock(value.slice(0, 1), value.slice(1));
+  if (value.length === 4) return clock(value.slice(0, 2), value.slice(2));
+  return null;
+}
+
 function plausibleRange(start: string, end: string): boolean {
   const [startHour, startMinute] = start.split(":").map(Number);
   const [endHour, endMinute] = end.split(":").map(Number);
@@ -90,6 +100,13 @@ export function timeRangesIn(text: string): Array<{ start: string; end: string }
     const start = clock(match[1]!, match[2] ?? "00");
     const end = clock(match[3]!, match[4] ?? "00");
     if (start && end && plausibleRange(start, end)) ranges.push({ start, end });
+  }
+  if (!ranges.length) {
+    for (const match of normalized.matchAll(/(?<!\d)(\d{3,4})\s*-\s*(\d{3,4})(?!\d)/g)) {
+      const start = clockFromCompact(match[1] ?? "");
+      const end = clockFromCompact(match[2] ?? "");
+      if (start && end && plausibleRange(start, end)) ranges.push({ start, end });
+    }
   }
   if (ranges.length) return ranges;
   const times = [...normalized.matchAll(/(?<!\d)(\d{1,2})[:.](\d{2})(?!\d)/g)]
@@ -116,10 +133,12 @@ export function cleanStaffName(text: string): string {
     .replace(/\d{1,2}月\s*\d{1,2}日?/g, " ")
     .replace(/\d{1,2}[./]\d{1,2}/g, " ")
     .replace(/(?<!\d)\d{1,2}(?:[:.]\d{2})?\s*-\s*\d{1,2}(?:[:.]\d{2})?(?!\d)/g, " ")
+    .replace(/(?<!\d)\d{3,4}\s*-\s*\d{3,4}(?!\d)/g, " ")
     .replace(/(?<!\d)\d{1,2}[:.]\d{2}(?!\d)/g, " ")
     .replace(/希望休|公休|有休|休み|出勤|シフト|勤務|休憩/g, " ")
     .replace(/[|,，、:：()[\]（）]/g, " ")
     .replace(/(さん|様)(?=\s|$)/g, " ")
+    .replace(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])\s+(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
