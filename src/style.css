@@ -144,7 +144,6 @@ h1, h2, h3, p { margin-top: 0; }
 .file-drop strong { font-size: 13px; }
 .sample-button { display: block; margin: 0 auto 15px; }
 .progress-text { margin: 0 0 10px; text-align: center; }
-.privacy-disclosure { margin: 12px 0; color: var(--muted); font-size: 11px; line-height: 1.6; text-align: center; }
 .preview { margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--line); }
 .preview .panel-heading { margin-bottom: 12px; }
 .preview .panel-heading h3 { font-size: 14px; }

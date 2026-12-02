@@ -19,8 +19,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
-import { auth, authPersistenceReady, db, functions, googleProvider } from "./firebase";
+import { auth, authPersistenceReady, db, googleProvider } from "./firebase";
 import { isRoomAdmin } from "./roomAccess";
 import type { ParsedShift } from "./shiftParser";
 
@@ -84,17 +83,6 @@ function describeError(reason: unknown, fallback: string) {
   return message || fallback;
 }
 
-function readableImportError(reason: unknown, fallback: string) {
-  const message = reason instanceof Error ? reason.message : "";
-  if (/internal \[0\]|failed to fetch|networkerror|network error/i.test(message)) {
-    return "AI解析サーバーに接続できませんでした。通信を確認して、もう一度お試しください。";
-  }
-  if (/not-found \[404\]|functions\/not-found/i.test(message)) {
-    return "AI解析機能の準備が終わっていません。しばらくしてからもう一度お試しください。";
-  }
-  return message || fallback;
-}
-
 const localDateKey = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 const today = () => localDateKey(new Date());
 const formatYen = (amount: number) =>
@@ -154,7 +142,6 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -541,96 +528,26 @@ function App() {
       setError("シフト表の読み込みはルーム作成者か指定された管理者のみ行えます。");
       return;
     }
-    setSelectedFiles(selectedFiles);
     setFileName(selectedFiles.map((file) => file.name).join("、"));
     setFileBusy(true);
-    setFileProgress("画像全体を準備しています...");
-    setError("");
-    setNotice("");
-    setParsed([]);
-    try {
-      const { blobToBase64, prepareShiftSheetImages } = await import("./aiShiftSheet");
-      const pages = await prepareShiftSheetImages(selectedFiles);
-      if (!pages.length) {
-        setNotice("解析できる画像がありません。");
-        return;
-      }
-
-      const parsePage = httpsCallable<
-        { mimeType: string; imageBase64: string },
-        { shifts: Omit<ParsedShift, "sourceText">[] }
-      >(functions, "parseShiftSheet");
-      const extracted: ParsedShift[] = [];
-      for (const [index, page] of pages.entries()) {
-        setFileProgress(`Gemini AIで解析中 (${index + 1}/${pages.length}): ${page.name}`);
-        const result = await parsePage({
-          mimeType: page.blob.type,
-          imageBase64: await blobToBase64(page.blob),
-        });
-        extracted.push(...result.data.shifts.map((shift) => ({
-          ...shift,
-          sourceText: page.name,
-        })));
-        setParsed([...extracted]);
-      }
-
-      if (!extracted.length) {
-        setNotice("AIは勤務シフトを検出できませんでした。画像全体が鮮明か確認してください。");
-      } else {
-        setNotice(`Gemini AIが${extracted.length}件を抽出しました。確認・修正してから登録してください。`);
-      }
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "";
-      const serverFailed = /internal \[0\]|functions\/|AI解析|not-found|unavailable|failed to fetch|network/i.test(message);
-      if (!serverFailed) {
-        setError(readableImportError(reason, "ファイルを解析できませんでした。"));
-        return;
-      }
-      try {
-        await loadFilesWithLocalOcr(selectedFiles, true);
-      } catch (ocrReason) {
-        setError(readableImportError(ocrReason, "ファイルを解析できませんでした。"));
-      }
-    } finally {
-      setFileBusy(false);
-      setFileProgress("");
-    }
-  };
-
-  const loadFilesWithLocalOcr = async (files = selectedFiles, becauseAiFailed = false) => {
-    if (!files.length) return;
-    if (!canManageActiveRoom) {
-      setError("シフト表の読み込みはルーム作成者か指定された管理者のみ行えます。");
-      return;
-    }
-    setFileBusy(true);
-    setFileProgress(becauseAiFailed ? "AIに接続できなかったため、端末内で読み取っています..." : "ブラウザー内でOCRしています...");
+    setFileProgress("この端末で読み取っています...");
     setError("");
     setNotice("");
     setParsed([]);
     try {
       const { readShiftFile } = await import("./shiftParser");
       const extracted: ParsedShift[] = [];
-      for (const [index, file] of files.entries()) {
-        setFileProgress(`${becauseAiFailed ? "端末内で読み取り中" : "ローカルOCR中"} (${index + 1}/${files.length}): ${file.name}`);
+      for (const [index, file] of selectedFiles.entries()) {
+        setFileProgress(`読み取り中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
         const rows = await readShiftFile(file);
         extracted.push(...rows.map((row) => ({ ...row, sourceText: file.name })));
         setParsed([...extracted]);
       }
-      if (!extracted.length) {
-        setNotice(becauseAiFailed
-          ? "AI解析に接続できず、端末内の読み取りでもシフトを検出できませんでした。"
-          : "ローカルOCRでシフトを検出できませんでした。");
-        if (becauseAiFailed) {
-          setError("AI解析サーバーに接続できませんでした。時間をおいて再度お試しください。");
-        }
-      } else {
-        setNotice(becauseAiFailed
-          ? `AIに接続できなかったため、端末内で${extracted.length}件を読み取りました。内容を確認してから登録してください。`
-          : `ローカル解析で${extracted.length}件を抽出しました。確認・修正してから登録してください。`);
-      }
+      setNotice(extracted.length
+        ? `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
+        : "シフトを検出できませんでした。日付と開始・終了が同じ行にある表か、文字データを含むPDFを選んでください。");
     } catch (reason) {
-      setError(readableImportError(reason, becauseAiFailed ? "AI解析と端末内の読み取りに失敗しました。" : "ローカルOCRに失敗しました。"));
+      setError(reason instanceof Error ? reason.message : "ファイルを読み取れませんでした。");
     } finally {
       setFileBusy(false);
       setFileProgress("");
@@ -661,14 +578,13 @@ function App() {
     const next = new Date(`${date1}T00:00:00`);
     next.setDate(next.getDate() + 1);
     const date2 = localDateKey(next);
-    setSelectedFiles([]);
     setFileName("サンプル解析");
     setParsed([
       { date: date1, start: "18:00", end: "22:30", staffName: profile.nickname || "山田 花子", sourceText: `${date1} ${profile.nickname || "山田 花子"} 18:00-22:30` },
       { date: date2, start: "09:00", end: "15:00", staffName: "別のスタッフ", sourceText: `${date2} 別のスタッフ 09:00-15:00` },
     ]);
     setError("");
-    setNotice("サンプルを表示しました（AI解析は行っていません）。名前が一致する行だけ登録されます。");
+    setNotice("サンプルを表示しました。名前が一致する行だけ登録されます。");
   };
 
   if (loading || (user && !roomsLoaded)) {
@@ -884,10 +800,10 @@ function App() {
         {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">画像全体やPDF、複数のスクリーンショットを切り抜かずに Gemini AI で解析します。日付・名前・勤務時間を確認、修正してから登録できます。</p>
+            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。日付・名前・勤務時間を確認してから登録できます。</p>
             <label className="file-drop">
-              <span className="upload-icon">↑</span><strong>{fileBusy ? "AIで解析中..." : "ファイルを選択"}</strong>
-              <span className="small-text muted">PDF / PNG / JPG / WEBP · 最大20画像・ページ</span>
+              <span className="upload-icon">↑</span><strong>{fileBusy ? "読み取り中..." : "ファイルを選択"}</strong>
+              <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
               <input
                 type="file"
                 accept="application/pdf,image/jpeg,image/png,image/webp"
@@ -900,9 +816,7 @@ function App() {
               />
             </label>
             {fileProgress && <p className="small-text progress-text" role="status">{fileProgress}</p>}
-            <p className="privacy-disclosure">選択した画像は解析のため Google Gemini API に送信されます。確認して登録するまでFirestoreには保存されません。</p>
-            <button className="text-button sample-button" disabled={fileBusy || !selectedFiles.length} onClick={() => void loadFilesWithLocalOcr()}>選択ファイルをローカルOCRで解析（AI不使用）</button>
-            <button className="text-button sample-button" disabled={fileBusy} onClick={showSample}>サンプルを表示（AI解析なし）</button>
+            <button className="text-button sample-button" disabled={fileBusy} onClick={showSample}>サンプルを表示</button>
             {fileName && <p className="small-text muted">選択中: {fileName}</p>}
             {!!parsed.length && (
               <div className="preview">
