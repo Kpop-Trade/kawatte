@@ -84,6 +84,17 @@ function describeError(reason: unknown, fallback: string) {
   return message || fallback;
 }
 
+function readableImportError(reason: unknown, fallback: string) {
+  const message = reason instanceof Error ? reason.message : "";
+  if (/internal \[0\]|failed to fetch|networkerror|network error/i.test(message)) {
+    return "AI解析サーバーに接続できませんでした。通信を確認して、もう一度お試しください。";
+  }
+  if (/not-found \[404\]|functions\/not-found/i.test(message)) {
+    return "AI解析機能の準備が終わっていません。しばらくしてからもう一度お試しください。";
+  }
+  return message || fallback;
+}
+
 const localDateKey = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 const today = () => localDateKey(new Date());
 const formatYen = (amount: number) =>
@@ -569,38 +580,57 @@ function App() {
         setNotice(`Gemini AIが${extracted.length}件を抽出しました。確認・修正してから登録してください。`);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "ファイルを解析できませんでした。");
+      const message = reason instanceof Error ? reason.message : "";
+      const serverFailed = /internal \[0\]|functions\/|AI解析|not-found|unavailable|failed to fetch|network/i.test(message);
+      if (!serverFailed) {
+        setError(readableImportError(reason, "ファイルを解析できませんでした。"));
+        return;
+      }
+      try {
+        await loadFilesWithLocalOcr(selectedFiles, true);
+      } catch (ocrReason) {
+        setError(readableImportError(ocrReason, "ファイルを解析できませんでした。"));
+      }
     } finally {
       setFileBusy(false);
       setFileProgress("");
     }
   };
 
-  const loadFilesWithLocalOcr = async () => {
-    if (!selectedFiles.length) return;
+  const loadFilesWithLocalOcr = async (files = selectedFiles, becauseAiFailed = false) => {
+    if (!files.length) return;
     if (!canManageActiveRoom) {
       setError("シフト表の読み込みはルーム作成者か指定された管理者のみ行えます。");
       return;
     }
     setFileBusy(true);
-    setFileProgress("ブラウザー内でOCRしています...");
+    setFileProgress(becauseAiFailed ? "AIに接続できなかったため、端末内で読み取っています..." : "ブラウザー内でOCRしています...");
     setError("");
     setNotice("");
     setParsed([]);
     try {
       const { readShiftFile } = await import("./shiftParser");
       const extracted: ParsedShift[] = [];
-      for (const [index, file] of selectedFiles.entries()) {
-        setFileProgress(`ローカルOCR中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
+      for (const [index, file] of files.entries()) {
+        setFileProgress(`${becauseAiFailed ? "端末内で読み取り中" : "ローカルOCR中"} (${index + 1}/${files.length}): ${file.name}`);
         const rows = await readShiftFile(file);
         extracted.push(...rows.map((row) => ({ ...row, sourceText: file.name })));
         setParsed([...extracted]);
       }
-      setNotice(extracted.length
-        ? `ローカル解析で${extracted.length}件を抽出しました。確認・修正してから登録してください。`
-        : "ローカルOCRでシフトを検出できませんでした。");
+      if (!extracted.length) {
+        setNotice(becauseAiFailed
+          ? "AI解析に接続できず、端末内の読み取りでもシフトを検出できませんでした。"
+          : "ローカルOCRでシフトを検出できませんでした。");
+        if (becauseAiFailed) {
+          setError("AI解析サーバーに接続できませんでした。時間をおいて再度お試しください。");
+        }
+      } else {
+        setNotice(becauseAiFailed
+          ? `AIに接続できなかったため、端末内で${extracted.length}件を読み取りました。内容を確認してから登録してください。`
+          : `ローカル解析で${extracted.length}件を抽出しました。確認・修正してから登録してください。`);
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "ローカルOCRに失敗しました。");
+      setError(readableImportError(reason, becauseAiFailed ? "AI解析と端末内の読み取りに失敗しました。" : "ローカルOCRに失敗しました。"));
     } finally {
       setFileBusy(false);
       setFileProgress("");
