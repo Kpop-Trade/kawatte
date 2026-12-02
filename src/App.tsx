@@ -539,7 +539,9 @@ function App() {
       const extracted: ParsedShift[] = [];
       for (const [index, file] of selectedFiles.entries()) {
         setFileProgress(`読み取り中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
-        const rows = await readShiftFile(file);
+        const rows = await readShiftFile(file, (message) => {
+          setFileProgress(`${message} (${index + 1}/${selectedFiles.length})`);
+        });
         extracted.push(...rows.map((row) => ({ ...row, sourceText: file.name })));
         setParsed([...extracted]);
       }

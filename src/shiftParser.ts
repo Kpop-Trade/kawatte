@@ -1,5 +1,5 @@
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
-import { createWorker, PSM, type Page } from "tesseract.js";
+import { createWorker, PSM } from "tesseract.js";
 import { parseShiftWords, type ShiftWord } from "./shiftGrid";
 import { parseShiftText, type ParsedShift } from "./shiftText";
 
@@ -58,7 +58,7 @@ function mergeShifts(groups: ParsedShift[][]): ParsedShift[] {
 async function prepareImage(file: File): Promise<HTMLCanvasElement | File> {
   const bitmap = await createImageBitmap(file);
   const longest = Math.max(bitmap.width, bitmap.height);
-  const scale = longest > 2400 ? 2400 / longest : longest < 1400 ? Math.min(2, 1400 / longest) : 1;
+  const scale = longest > IMAGE_EDGE ? IMAGE_EDGE / longest : 1;
   const canvas = globalThis.document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -82,33 +82,70 @@ async function prepareImage(file: File): Promise<HTMLCanvasElement | File> {
   return canvas;
 }
 
-function wordsOnPage(page: Page): ShiftWord[] {
-  return (page.blocks ?? []).flatMap((block) => block.paragraphs.flatMap((paragraph) =>
-    paragraph.lines.flatMap((line) => line.words.flatMap((word) => (
-      word.text.trim() && word.confidence >= 30
-        ? [{ text: word.text, x0: word.bbox.x0, y0: word.bbox.y0, x1: word.bbox.x1, y1: word.bbox.y1 }]
-        : []
-    ))),
-  ));
+const IMAGE_EDGE = 1100;
+
+function wordsFromTsv(tsv: string): ShiftWord[] {
+  return tsv.split("\n").slice(1).flatMap((line) => {
+    const parts = line.split("\t");
+    if (parts.length < 12 || parts[0] !== "5") return [];
+    const confidence = Number(parts[10]);
+    const text = parts.slice(11).join("\t").trim();
+    const x0 = Number(parts[6]);
+    const y0 = Number(parts[7]);
+    const width = Number(parts[8]);
+    const height = Number(parts[9]);
+    if (!text || confidence < 30 || [x0, y0, width, height].some((value) => Number.isNaN(value))) return [];
+    return [{ text, x0, y0, x1: x0 + width, y1: y0 + height }];
+  });
 }
 
-async function recognizeSource(source: HTMLCanvasElement | File): Promise<ParsedShift[]> {
-  const worker = await createWorker("jpn+eng");
-  try {
-    const read = async (mode: PSM) => {
-      await worker.setParameters({ tessedit_pageseg_mode: mode });
-      const result = await worker.recognize(source, {}, { text: true, blocks: true });
-      const words = wordsOnPage(result.data);
-      return mergeShifts([parseShiftText(result.data.text), parseShiftWords(words)]);
+function progressLabel(status: string, progress: number): string {
+  if (status === "recognizing text") return `文字を読み取っています ${Math.round(progress * 100)}%`;
+  if (status.includes("language") || status.includes("api")) return "日本語の辞書を読み込んでいます...";
+  return "読み取り準備をしています...";
+}
+
+async function recognizeSource(
+  source: HTMLCanvasElement | File,
+  onProgress?: (message: string) => void,
+): Promise<ParsedShift[]> {
+  let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
+  let finished = false;
+  const result = await new Promise<ParsedShift[]>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("読み取りに時間がかかりすぎたため中断しました。表が大きく写る写真でもう一度お試しください。"));
+    }, 60_000);
+    const fail = (reason: unknown) => {
+      clearTimeout(timer);
+      reject(reason instanceof Error ? reason : new Error("ファイルを読み取れませんでした。"));
     };
-    const block = await read(PSM.SINGLE_BLOCK);
-    return block.length ? block : read(PSM.SPARSE_TEXT);
-  } finally {
-    await worker.terminate();
-  }
+    createWorker("jpn", 1, {
+      logger: (message) => {
+        if (!finished) onProgress?.(progressLabel(message.status, message.progress ?? 0));
+      },
+    }).then((created) => {
+      worker = created;
+      return created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
+        .then(() => created.recognize(source, {}, { text: true, tsv: true }));
+    }).then((recognized) => {
+      if (!recognized) return;
+      clearTimeout(timer);
+      resolve(mergeShifts([
+        parseShiftText(recognized.data.text),
+        parseShiftWords(wordsFromTsv(recognized.data.tsv ?? "")),
+      ]));
+    }).catch(fail);
+  }).finally(() => {
+    finished = true;
+    return worker?.terminate();
+  });
+  return result;
 }
 
-export async function readShiftFile(file: File): Promise<ParsedShift[]> {
+export async function readShiftFile(
+  file: File,
+  onProgress?: (message: string) => void,
+): Promise<ParsedShift[]> {
   const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
   if (!isPdf && !file.type.startsWith("image/")) {
     throw new Error("PDF または画像ファイルを選択してください。");
@@ -118,28 +155,27 @@ export async function readShiftFile(file: File): Promise<ParsedShift[]> {
     ? await extractPdf(file).then((pdf) => mergeShifts([parseShiftText(pdf.text), parseShiftWords(pdf.words)]))
     : [];
   if (extracted.length) return extracted;
-  if (!isPdf) return recognizeSource(await prepareImage(file));
+  if (!isPdf) {
+    onProgress?.("画像を整えています...");
+    return recognizeSource(await prepareImage(file), onProgress);
+  }
 
   const pdfDocument = await getDocument({ data: await file.arrayBuffer() }).promise;
-  const worker = await createWorker("jpn+eng");
-  try {
-    const pages: ParsedShift[] = [];
-    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
-      const page = await pdfDocument.getPage(pageNumber);
-      const viewport = page.getViewport({ scale: 1.8 });
-      const canvas = globalThis.document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("PDF ページの描画に失敗しました。");
-      await page.render({ canvasContext: context, viewport }).promise;
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
-      const result = await worker.recognize(canvas, {}, { text: true, blocks: true });
-      const words = wordsOnPage(result.data);
-      pages.push(...mergeShifts([parseShiftText(result.data.text), parseShiftWords(words)]));
-    }
-    return pages;
-  } finally {
-    await worker.terminate();
+  const pages: ParsedShift[] = [];
+  for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
+    onProgress?.(`PDFを読み取っています (${pageNumber}/${pdfDocument.numPages})`);
+    const page = await pdfDocument.getPage(pageNumber);
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({
+      scale: Math.min(1.5, IMAGE_EDGE / Math.max(base.width, base.height)),
+    });
+    const canvas = globalThis.document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("PDF ページの描画に失敗しました。");
+    await page.render({ canvasContext: context, viewport }).promise;
+    pages.push(...await recognizeSource(canvas, onProgress));
   }
+  return pages;
 }
