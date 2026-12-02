@@ -144,6 +144,7 @@ h1, h2, h3, p { margin-top: 0; }
 .file-drop strong { font-size: 13px; }
 .sample-button { display: block; margin: 0 auto 15px; }
 .progress-text { margin: 0 0 10px; text-align: center; }
+.read-preview { max-height: 160px; margin: 0 0 14px; padding: 10px 12px; overflow: auto; border-radius: 10px; background: #f7f8fb; color: var(--muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; text-align: left; }
 .preview { margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--line); }
 .preview .panel-heading { margin-bottom: 12px; }
 .preview .panel-heading h3 { font-size: 14px; }

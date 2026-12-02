@@ -158,6 +158,53 @@ function parseListedLine(rawLine: string): ParsedShift | null {
   return { date, start: range.start, end: range.end, staffName, sourceText: rawLine.trim() };
 }
 
+const DAY_OFF = /^(?:休|休み|希望休|公休|有休|代休|×|x|X|／|なし|希望|-|ー)$/;
+
+function parseAlignedLine(line: string, dates: string[], source: string): ParsedShift[] {
+  const tokens = line.split(/\s+/).filter(Boolean);
+  let index = 0;
+  const nameParts: string[] = [];
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (timeRangesIn(token).length || singleTimeIn(token) || DAY_OFF.test(token)) break;
+    nameParts.push(token);
+    index += 1;
+  }
+  const staffName = cleanStaffName(nameParts.join(" "));
+  if (!staffName) return [];
+  const results: ParsedShift[] = [];
+  let dateIndex = 0;
+  while (index < tokens.length && dateIndex < dates.length) {
+    const token = tokens[index]!;
+    const date = dates[dateIndex];
+    if (!date) break;
+    if (DAY_OFF.test(token)) {
+      dateIndex += 1;
+      index += 1;
+      continue;
+    }
+    const range = timeRangesIn(token)[0];
+    if (range) {
+      results.push({ date, start: range.start, end: range.end, staffName, sourceText: source });
+      dateIndex += 1;
+      index += 1;
+      continue;
+    }
+    const next = tokens[index + 1];
+    const time = singleTimeIn(token);
+    const nextTime = next ? singleTimeIn(next) : null;
+    if (time && nextTime) {
+      const paired = timeRangesIn(`${time}-${nextTime}`)[0];
+      if (paired) results.push({ date, start: paired.start, end: paired.end, staffName, sourceText: source });
+      dateIndex += 1;
+      index += 2;
+      continue;
+    }
+    index += 1;
+  }
+  return results;
+}
+
 function parseTableText(text: string): ParsedShift[] {
   const hint = monthHintFrom(text);
   const results: ParsedShift[] = [];
@@ -172,27 +219,7 @@ function parseTableText(text: string): ParsedShift[] {
       continue;
     }
     if (!dates.length) continue;
-    const cells = line.split(/\s{2,}/).map((cell) => cell.trim()).filter(Boolean);
-    const aligned = cells.length >= 2 ? cells : null;
-    if (aligned) {
-      const staffName = cleanStaffName(aligned[0] ?? "");
-      if (!staffName) continue;
-      aligned.slice(1).forEach((cell, index) => {
-        const date = dates[index];
-        const range = date ? timeRangesIn(cell)[0] : undefined;
-        if (!date || !range) return;
-        pushShift(results, { date, start: range.start, end: range.end, staffName, sourceText: rawLine.trim() });
-      });
-      continue;
-    }
-    if (ranges.length !== dates.length) continue;
-    const staffName = cleanStaffName(line);
-    if (!staffName) continue;
-    ranges.forEach((range, index) => {
-      const date = dates[index];
-      if (!date) return;
-      pushShift(results, { date, start: range.start, end: range.end, staffName, sourceText: rawLine.trim() });
-    });
+    for (const shift of parseAlignedLine(line, dates, rawLine.trim())) pushShift(results, shift);
   }
   return results;
 }

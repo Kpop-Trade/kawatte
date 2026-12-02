@@ -3,7 +3,10 @@ import { createWorker, PSM } from "tesseract.js";
 import { parseShiftWords, type ShiftWord } from "./shiftGrid";
 import { parseShiftText, type ParsedShift } from "./shiftText";
 
-export { parseShiftText } from "./shiftText";
+export interface ShiftRead {
+  shifts: ParsedShift[];
+  text: string;
+}
 export type { ParsedShift } from "./shiftText";
 
 GlobalWorkerOptions.workerSrc = new URL(
@@ -69,16 +72,6 @@ async function prepareImage(file: File): Promise<HTMLCanvasElement | File> {
   }
   context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  const image = context.getImageData(0, 0, canvas.width, canvas.height);
-  const pixels = image.data;
-  for (let index = 0; index < pixels.length; index += 4) {
-    const gray = pixels[index]! * 0.299 + pixels[index + 1]! * 0.587 + pixels[index + 2]! * 0.114;
-    const value = gray > 188 ? 255 : Math.max(0, Math.min(255, (gray - 28) * 1.5));
-    pixels[index] = value;
-    pixels[index + 1] = value;
-    pixels[index + 2] = value;
-  }
-  context.putImageData(image, 0, 0);
   return canvas;
 }
 
@@ -125,10 +118,10 @@ function progressLabel(status: string, progress: number): string {
 async function recognizeSource(
   source: HTMLCanvasElement | File,
   onProgress?: (message: string) => void,
-): Promise<ParsedShift[]> {
+): Promise<ShiftRead> {
   let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
   let finished = false;
-  const result = await new Promise<ParsedShift[]>((resolve, reject) => {
+  const result = await new Promise<ShiftRead>((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error("読み取りに時間がかかりすぎたため中断しました。表が大きく写る写真でもう一度お試しください。"));
     }, 60_000);
@@ -143,7 +136,10 @@ async function recognizeSource(
         user_defined_dpi: "300",
         preserve_interword_spaces: "1",
       }).then(() => created.recognize(source, {}, { text: true, tsv: true }))
-        .then((recognized) => shiftsFromRecognition(recognized.data.text, recognized.data.tsv ?? ""))
+        .then((recognized) => ({
+          shifts: shiftsFromRecognition(recognized.data.text, recognized.data.tsv ?? ""),
+          text: recognized.data.text ?? "",
+        }))
     );
     createWorker("jpn", 1, {
       logger: (message) => {
@@ -152,14 +148,17 @@ async function recognizeSource(
     }).then(async (created) => {
       worker = created;
       const first = await read(created, PSM.AUTO);
-      if (first.length || Date.now() - started > 25_000) return first;
+      if (first.shifts.length || Date.now() - started > 25_000) return first;
       onProgress?.("もう一度、表として読み取っています...");
       const second = await read(created, PSM.SINGLE_BLOCK);
-      return second.length ? second : first;
-    }).then((shifts) => {
-      if (!shifts) return;
+      return {
+        shifts: second.shifts.length ? second.shifts : first.shifts,
+        text: [first.text, second.text].filter(Boolean).join("\n"),
+      };
+    }).then((readResult) => {
+      if (!readResult) return;
       clearTimeout(timer);
-      resolve(shifts);
+      resolve(readResult);
     }).catch(fail);
   }).finally(() => {
     finished = true;
@@ -171,23 +170,24 @@ async function recognizeSource(
 export async function readShiftFile(
   file: File,
   onProgress?: (message: string) => void,
-): Promise<ParsedShift[]> {
+): Promise<ShiftRead> {
   const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
   if (!isPdf && !file.type.startsWith("image/")) {
     throw new Error("PDF または画像ファイルを選択してください。");
   }
   if (!file.size) throw new Error("ファイルが空です。");
-  const extracted = isPdf
-    ? await extractPdf(file).then((pdf) => mergeShifts([parseShiftText(pdf.text), parseShiftWords(pdf.words)]))
-    : [];
-  if (extracted.length) return extracted;
-  if (!isPdf) {
+  if (isPdf) {
+    const pdf = await extractPdf(file);
+    const shifts = mergeShifts([parseShiftText(pdf.text), parseShiftWords(pdf.words)]);
+    if (shifts.length) return { shifts, text: pdf.text };
+  } else {
     onProgress?.("画像を整えています...");
     return recognizeSource(await prepareImage(file), onProgress);
   }
 
   const pdfDocument = await getDocument({ data: await file.arrayBuffer() }).promise;
-  const pages: ParsedShift[] = [];
+  const shifts: ParsedShift[] = [];
+  const texts: string[] = [];
   for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
     onProgress?.(`PDFを読み取っています (${pageNumber}/${pdfDocument.numPages})`);
     const page = await pdfDocument.getPage(pageNumber);
@@ -201,7 +201,9 @@ export async function readShiftFile(
     const context = canvas.getContext("2d");
     if (!context) throw new Error("PDF ページの描画に失敗しました。");
     await page.render({ canvasContext: context, viewport }).promise;
-    pages.push(...await recognizeSource(canvas, onProgress));
+    const read = await recognizeSource(canvas, onProgress);
+    shifts.push(...read.shifts);
+    if (read.text.trim()) texts.push(read.text.trim());
   }
-  return pages;
+  return { shifts, text: texts.join("\n") };
 }

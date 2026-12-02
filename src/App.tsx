@@ -142,6 +142,7 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
+  const [readPreview, setReadPreview] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -534,20 +535,26 @@ function App() {
     setError("");
     setNotice("");
     setParsed([]);
+    setReadPreview("");
     try {
       const { readShiftFile } = await import("./shiftParser");
       const extracted: ParsedShift[] = [];
+      const previews: string[] = [];
       for (const [index, file] of selectedFiles.entries()) {
         setFileProgress(`読み取り中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
-        const rows = await readShiftFile(file, (message) => {
+        const read = await readShiftFile(file, (message) => {
           setFileProgress(`${message} (${index + 1}/${selectedFiles.length})`);
         });
-        extracted.push(...rows.map((row) => ({ ...row, sourceText: file.name })));
+        extracted.push(...read.shifts.map((row) => ({ ...row, sourceText: file.name })));
+        if (!read.shifts.length && read.text.trim()) previews.push(read.text.trim());
         setParsed([...extracted]);
       }
+      setReadPreview(previews.join("\n").slice(0, 700));
       setNotice(extracted.length
         ? `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
-        : "シフトを読み取れませんでした。表の全体がはっきり写るように、明るい場所でもう一度撮ってください。");
+        : previews.length
+          ? "日付と勤務時間を対応づけられませんでした。下に、読み取れた文字を出しています。"
+          : "この画像から文字を読み取れませんでした。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ファイルを読み取れませんでした。");
     } finally {
@@ -820,6 +827,7 @@ function App() {
             {fileProgress && <p className="small-text progress-text" role="status">{fileProgress}</p>}
             <button className="text-button sample-button" disabled={fileBusy} onClick={showSample}>サンプルを表示</button>
             {fileName && <p className="small-text muted">選択中: {fileName}</p>}
+            {readPreview && <pre className="read-preview">{readPreview}</pre>}
             {!!parsed.length && (
               <div className="preview">
                 <div className="panel-heading">

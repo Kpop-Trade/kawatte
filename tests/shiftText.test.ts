@@ -72,3 +72,15 @@ test("reads compact times and repairs OCR zeros", () => {
   assert.equal(repaired?.start, "18:00");
   assert.equal(repaired?.end, "22:30");
 });
+
+test("keeps shifts on a row when another day is off", () => {
+  const year = new Date().getFullYear();
+  assert.deepEqual(parseShiftText([
+    "12月",
+    "1 2 3",
+    "山田 10:00-18:00 休 9:00-15:00",
+  ].join("\n")), [
+    { date: `${year}-12-01`, start: "10:00", end: "18:00", staffName: "山田", sourceText: "山田 10:00-18:00 休 9:00-15:00" },
+    { date: `${year}-12-03`, start: "09:00", end: "15:00", staffName: "山田", sourceText: "山田 10:00-18:00 休 9:00-15:00" },
+  ]);
+});
