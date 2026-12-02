@@ -545,7 +545,7 @@ function App() {
       }
       setNotice(extracted.length
         ? `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
-        : "シフトを検出できませんでした。日付と開始・終了が同じ行にある表か、文字データを含むPDFを選んでください。");
+        : "シフトを読み取れませんでした。表の全体がはっきり写るように、明るい場所でもう一度撮ってください。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ファイルを読み取れませんでした。");
     } finally {
