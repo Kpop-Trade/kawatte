@@ -1123,8 +1123,8 @@ function App() {
             roomId={activeRoom.id}
             userId={user.uid}
             userName={user.displayName || "スタッフ"}
-            isAdmin={Boolean(activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid))}
-            myShifts={[]}
+            isAdmin={isRoomAdmin(activeRoom, user.uid)}
+            myShifts={Array.isArray(shifts) ? shifts : []} allRoomShifts={Array.isArray(shifts) ? shifts : []}
           />
         )}
         <nav className="bottom-nav" aria-label="メインナビゲーション">
