@@ -156,6 +156,7 @@ table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12p
 th, td { padding: 11px 9px; border-bottom: 1px solid #eef0f3; white-space: nowrap; }
 th { color: var(--muted); font-size: 10px; font-weight: 600; }
 td input { min-width: 115px; min-height: 34px; padding: 6px 8px; border: 1px solid #e4e7ec; border-radius: 7px; color: var(--ink); font-size: 11px; }
+td input.id-input { width: 92px; min-width: 84px; letter-spacing: 0.03em; }
 .preview-actions { display: flex; justify-content: space-between; gap: 10px; }
 .match { color: #9aa1aa; font-size: 10px; }
 .match.yes { color: #3a9a72; font-weight: 600; }

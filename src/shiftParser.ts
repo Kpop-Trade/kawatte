@@ -1,6 +1,7 @@
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import { createWorker, PSM } from "tesseract.js";
-import { readScheduleMgr } from "./scheduleMgr";
+import { cleanReadName, cleanStaffId } from "./personMatch";
+import { readScheduleMgr, type NameCrop } from "./scheduleMgr";
 import { parseShiftWords, type ShiftWord } from "./shiftGrid";
 import { parseShiftText, type ParsedShift } from "./shiftText";
 
@@ -122,16 +123,85 @@ async function canvasFromImage(file: File, maxEdge: number): Promise<HTMLCanvasE
   return canvas;
 }
 
-function shiftsFromSchedule(canvas: HTMLCanvasElement): ParsedShift[] {
-  const shifts = readScheduleMgr(grayOf(canvas), canvas.width, canvas.height);
-  return shifts.map((shift) => ({
+function upscaledCrop(source: HTMLCanvasElement, crop: NameCrop, scale: number): HTMLCanvasElement {
+  const canvas = globalThis.document.createElement("canvas");
+  const pad = 16;
+  canvas.width = Math.max(1, crop.width * scale + pad * 2);
+  canvas.height = Math.max(1, crop.height * scale + pad * 2);
+  const context = canvas.getContext("2d");
+  if (!context) return canvas;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingEnabled = true;
+  context.drawImage(source, crop.x, crop.y, crop.width, crop.height, pad, pad, crop.width * scale, crop.height * scale);
+  return canvas;
+}
+
+async function recognizeCrop(
+  worker: Awaited<ReturnType<typeof createWorker>>,
+  source: HTMLCanvasElement,
+  crop: NameCrop,
+  scale: number,
+): Promise<string> {
+  const recognized = await Promise.race([
+    worker.recognize(upscaledCrop(source, crop, scale)),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error("timeout")), 8000);
+    }),
+  ]);
+  return recognized.data.text ?? "";
+}
+
+async function labelScheduleRows(
+  canvas: HTMLCanvasElement,
+  schedule: ReturnType<typeof readScheduleMgr>,
+  onProgress?: (message: string) => void,
+): Promise<ParsedShift[]> {
+  const rows: ParsedShift[] = schedule.map((shift) => ({
     date: shift.date,
     start: shift.start,
     end: shift.end,
     staffName: "",
+    staffId: "",
     sourceText: "スケジュールMGR",
     nameImage: nameImageUrl(canvas, shift.nameCrop),
   }));
+  let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
+  try {
+    worker = await createWorker("eng");
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_LINE,
+      tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      user_defined_dpi: "300",
+    });
+    for (let index = 0; index < schedule.length; index += 1) {
+      onProgress?.(`IDを読み取っています (${index + 1}/${schedule.length})`);
+      try {
+        rows[index]!.staffId = cleanStaffId(await recognizeCrop(worker, canvas, schedule[index]!.idCrop, 6));
+      } catch {
+        rows[index]!.staffId = "";
+      }
+    }
+    await worker.terminate();
+    worker = await createWorker("jpn");
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_LINE,
+      user_defined_dpi: "300",
+    });
+    for (let index = 0; index < schedule.length; index += 1) {
+      onProgress?.(`名前を読み取っています (${index + 1}/${schedule.length})`);
+      try {
+        rows[index]!.staffName = cleanReadName(await recognizeCrop(worker, canvas, schedule[index]!.nameCrop, 8));
+      } catch {
+        rows[index]!.staffName = "";
+      }
+    }
+  } catch {
+    return rows;
+  } finally {
+    await worker?.terminate();
+  }
+  return rows;
 }
 
 function wordsFromTsv(tsv: string): ShiftWord[] {
@@ -240,8 +310,10 @@ export async function readShiftFile(
   } else {
     onProgress?.("スケジュール表を確認しています...");
     const canvas = await canvasFromImage(file, SCHEDULE_EDGE);
-    const schedule = shiftsFromSchedule(canvas);
-    if (schedule.length) return { shifts: schedule, text: "" };
+    const schedule = readScheduleMgr(grayOf(canvas), canvas.width, canvas.height);
+    if (schedule.length) {
+      return { shifts: await labelScheduleRows(canvas, schedule, onProgress), text: "" };
+    }
     onProgress?.("画像を整えています...");
     return recognizeSource(canvas.width * canvas.height > IMAGE_EDGE * IMAGE_EDGE ? await prepareImage(file) : canvas, onProgress);
   }

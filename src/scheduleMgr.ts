@@ -12,6 +12,7 @@ export interface ScheduleMgrShift {
   start: string;
   end: string;
   nameCrop: NameCrop;
+  idCrop: NameCrop;
 }
 
 const GLYPH_H = 24;
@@ -89,6 +90,7 @@ interface MgrTable {
   inBox: [number, number];
   outBox: [number, number];
   nameBox: [number, number];
+  idBox: [number, number];
 }
 
 function findTable(gray: Uint8Array, width: number, height: number): MgrTable | null {
@@ -130,18 +132,20 @@ function findTable(gray: Uint8Array, width: number, height: number): MgrTable | 
     if (!found || found[1] < 1 || found[2] + 1 >= xs.length) continue;
     const hourStart = found[1];
     const hourEnd = found[2];
-    let name: [number, number, number] | null = null;
+    let name: [number, number, number, number] | null = null;
     for (let index = 1; index < hourStart; index += 1) {
       const span = xs[index]! - xs[index - 1]!;
-      if (!name || span > name[0]) name = [span, xs[index - 1]!, xs[index]!];
+      if (!name || span > name[0]) name = [span, xs[index - 1]!, xs[index]!, index];
     }
     if (!name) continue;
+    const idLeft = name[3] >= 2 ? xs[name[3] - 2]! : xs[0]!;
     if (!best || group.length > best.lines.length) {
       best = {
         lines: group,
         inBox: [xs[hourStart - 1]!, xs[hourStart]! + 1],
         outBox: [xs[hourEnd]!, xs[hourEnd + 1]! + 1],
         nameBox: [name[1], name[2] + 1],
+        idBox: [idLeft, name[1] + 1],
       };
     }
   }
@@ -317,15 +321,16 @@ export function readScheduleMgr(gray: Uint8Array, width: number, height: number)
     const start = readClock(gray, width, table.inBox, y0, y1);
     const end = readClock(gray, width, table.outBox, y0, y1);
     if (!start || !end || !plausibleShift(start, end)) continue;
-    const x = table.nameBox[0] + 1;
+    const nameX = table.nameBox[0] + 1;
+    const idX = table.idBox[0] + 1;
     const y = y0 + 1;
-    const cropWidth = Math.max(1, table.nameBox[1] - table.nameBox[0] - 2);
     const cropHeight = Math.max(1, y1 - y0 - 2);
     shifts.push({
       date: "",
       start,
       end,
-      nameCrop: { x, y, width: cropWidth, height: cropHeight },
+      nameCrop: { x: nameX, y, width: Math.max(1, table.nameBox[1] - table.nameBox[0] - 2), height: cropHeight },
+      idCrop: { x: idX, y, width: Math.max(1, table.idBox[1] - table.idBox[0] - 2), height: cropHeight },
     });
   }
   return shifts.length >= 3 ? shifts : [];

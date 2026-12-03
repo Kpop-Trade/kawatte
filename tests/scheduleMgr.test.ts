@@ -22,8 +22,9 @@ test("reads スケジュールMGR in and out times without dumping other text", 
   for (let index = 0, pixel = 0; index < decoded.data.length; index += 4, pixel += 1) {
     gray[pixel] = Math.floor((decoded.data[index]! * 299 + decoded.data[index + 1]! * 587 + decoded.data[index + 2]! * 114 + 500) / 1000);
   }
-  const shifts = readScheduleMgr(gray, decoded.width, decoded.height).map((shift) => `${shift.start}-${shift.end}`).sort();
-  assert.deepEqual(shifts, [
+  const shifts = readScheduleMgr(gray, decoded.width, decoded.height);
+  assert.ok(shifts.every((shift) => shift.idCrop.x < shift.nameCrop.x && shift.idCrop.width < shift.nameCrop.width));
+  assert.deepEqual(shifts.map((shift) => `${shift.start}-${shift.end}`).sort(), [
     "06:00-08:00",
     "06:00-11:00",
     "06:30-09:00",

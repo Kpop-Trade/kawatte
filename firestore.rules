@@ -38,12 +38,14 @@ service cloud.firestore {
       return data.keys().hasOnly([
         'nickname',
         'displayName',
+        'staffId',
         'hourlyWage',
         'nightPremium',
         'transportPerShift',
         'createdAt',
         'updatedAt'
-      ]);
+      ])
+      && (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 16));
     }
 
     function validAdminRequestUpdate() {
@@ -90,11 +92,13 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nickname',
           'displayName',
+          'staffId',
           'hourlyWage',
           'nightPremium',
           'transportPerShift',
           'updatedAt'
-        ]);
+        ])
+        && (!('staffId' in request.resource.data) || (request.resource.data.staffId is string && request.resource.data.staffId.size() <= 16));
       allow delete: if false;
     }
 

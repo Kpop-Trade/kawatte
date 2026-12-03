@@ -21,6 +21,7 @@ import {
 } from "firebase/firestore";
 import { auth, authPersistenceReady, db, googleProvider } from "./firebase";
 import { isRoomAdmin } from "./roomAccess";
+import { detectsPerson } from "./personMatch";
 import type { ParsedShift } from "./shiftParser";
 
 type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-import" | "admin-room";
@@ -28,6 +29,7 @@ type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-i
 interface Profile {
   nickname: string;
   displayName: string;
+  staffId: string;
   hourlyWage: number;
   nightPremium: boolean;
   transportPerShift: number;
@@ -70,6 +72,7 @@ interface ShiftRequest {
 const emptyProfile: Profile = {
   nickname: "",
   displayName: "",
+  staffId: "",
   hourlyWage: 1200,
   nightPremium: true,
   transportPerShift: 0,
@@ -89,7 +92,6 @@ const formatYen = (amount: number) =>
   new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY", maximumFractionDigits: 0 }).format(
     Math.round(amount),
   );
-const normalizeName = (value: string) => value.toLocaleLowerCase().replace(/[\s　]/g, "");
 const isValidShiftRow = (shift: ParsedShift) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(shift.date)) return false;
   const date = new Date(`${shift.date}T00:00:00Z`);
@@ -223,6 +225,7 @@ function App() {
           setProfile({
             nickname: saved.nickname ?? emptyProfile.nickname,
             displayName: saved.displayName ?? emptyProfile.displayName,
+            staffId: saved.staffId ?? emptyProfile.staffId,
             hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
             nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
             transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
@@ -460,6 +463,7 @@ function App() {
       await setDoc(doc(db, "kawatte_users", user.uid), {
         nickname: profile.nickname,
         displayName: profile.displayName,
+        staffId: profile.staffId.trim().toUpperCase(),
         hourlyWage: Math.max(0, Number(profile.hourlyWage) || 0),
         nightPremium: profile.nightPremium,
         transportPerShift: Math.max(0, Number(profile.transportPerShift) || 0),
@@ -473,13 +477,13 @@ function App() {
       setError("シフトの登録はルーム作成者か指定された管理者のみ行えます。");
       return;
     }
-    const aliases = [profile.nickname, profile.displayName, user.displayName ?? ""]
-      .map(normalizeName)
-      .filter((name) => name.length >= 2);
-    const matches = parsed.filter((item) => {
-      const staffName = normalizeName(item.staffName);
-      return aliases.some((alias) => staffName.includes(alias) || alias.includes(staffName));
-    });
+    const matches = parsed.filter((item) => detectsPerson(item, {
+      staffId: profile.staffId,
+      names: [profile.nickname, profile.displayName, user.displayName ?? ""],
+    })).map((item) => ({
+      ...item,
+      staffName: item.staffName.trim() || profile.nickname,
+    }));
     if (!matches.length) {
       setError("名前が一致するシフトがありません。設定でニックネームを確認してください。");
       return;
@@ -548,7 +552,7 @@ function App() {
       const fromSchedule = extracted.some((row) => row.nameImage);
       setNotice(extracted.length
         ? fromSchedule
-          ? `${extracted.length}人分の時刻を読み取りました。左上の「日付」を入れて、自分の名前だけ入力してください。`
+          ? `${extracted.length}人分を読み取りました。スタッフIDか名前が登録と近ければ「あなた」になります。上の日付を入れて確認してください。`
           : `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
         : "この画像からシフトを読み取れませんでした。表全体が写っている画像でもう一度お試しください。");
     } catch (reason) {
@@ -805,7 +809,7 @@ function App() {
         {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表は時刻だけ自動で読み、名前は画像で確認します。</p>
+            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表はID・名前・時刻を読み、プロフィールと近ければあなたとして検出します。</p>
             <label className="file-drop">
               <span className="upload-icon">↑</span><strong>{fileBusy ? "読み取り中..." : "ファイルを選択"}</strong>
               <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
@@ -844,18 +848,20 @@ function App() {
                   <div><h3>解析結果</h3><p className="small-text muted">セルを直接編集できます。不要な行は削除してください。</p></div>
                   <span className="tag">{parsed.length} 件</span>
                 </div>
-                <div className="table-scroll"><table><thead><tr><th>日付</th><th>スタッフ名</th><th>開始</th><th>終了</th><th>一致</th><th></th></tr></thead>
+                <div className="table-scroll"><table><thead><tr><th>日付</th><th>ID</th><th>スタッフ名</th><th>開始</th><th>終了</th><th>一致</th><th></th></tr></thead>
                   <tbody>{parsed.map((item, index) => {
-                    const aliases = [profile.nickname, profile.displayName, user.displayName ?? ""].map(normalizeName).filter((name) => name.length >= 2);
-                    const staffName = normalizeName(item.staffName);
-                    const matched = staffName.length >= 2 && aliases.some((alias) => staffName.includes(alias) || alias.includes(staffName));
+                    const matched = detectsPerson(item, {
+                      staffId: profile.staffId,
+                      names: [profile.nickname, profile.displayName, user.displayName ?? ""],
+                    });
                     return (
                       <tr key={`${item.start}-${item.end}-${index}`}>
                         <td><input aria-label="勤務日" type="date" value={item.date} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "date", event.target.value)} /></td>
+                        <td><input className="id-input" aria-label="スタッフID" value={item.staffId ?? ""} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffId", event.target.value)} /></td>
                         <td>
                           <div className="name-cell">
                             {item.nameImage && <img className="name-thumb" src={item.nameImage} alt="名前の画像" />}
-                            <input aria-label="スタッフ名" placeholder={item.nameImage ? "自分の名前" : ""} value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} />
+                            <input aria-label="スタッフ名" placeholder={item.nameImage ? "名前" : ""} value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} />
                           </div>
                         </td>
                         <td><input aria-label="開始時刻" type="time" value={item.start} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "start", event.target.value)} /></td>
@@ -926,6 +932,8 @@ function App() {
               <p className="eyebrow">PROFILE & PAY</p><h2>プロフィール・給与設定</h2>
               <form className="form-stack" onSubmit={saveProfile}>
                 <label className="field"><span>ニックネーム</span><input value={profile.nickname} onChange={(event) => setProfile({ ...profile, nickname: event.target.value })} required maxLength={40} /></label>
+                <label className="field"><span>スタッフID</span><input value={profile.staffId} onChange={(event) => setProfile({ ...profile, staffId: event.target.value.toUpperCase() })} placeholder="シフト表のID" maxLength={16} autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></label>
+                <p className="small-text muted">シフト表のIDが同じか1文字違い、または名前の半分以上がニックネームと近ければ、その行をあなたとして検出します。</p>
                 <label className="field"><span>Google アカウント表示名</span><input value={profile.displayName} readOnly /></label>
                 <label className="field"><span>時給（円）</span><input type="number" min="0" value={profile.hourlyWage} onChange={(event) => setProfile({ ...profile, hourlyWage: Number(event.target.value) })} required /></label>
                 <label className="check-field"><input type="checkbox" checked={profile.nightPremium} onChange={(event) => setProfile({ ...profile, nightPremium: event.target.checked })} /><span>22:00〜5:00 の勤務に深夜25%割増を適用</span></label>

@@ -4,6 +4,7 @@ export interface ParsedShift {
   end: string;
   staffName: string;
   sourceText: string;
+  staffId?: string;
   nameImage?: string;
 }
 
