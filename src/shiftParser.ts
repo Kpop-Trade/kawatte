@@ -1,5 +1,6 @@
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import { createWorker, PSM } from "tesseract.js";
+import { readScheduleMgr } from "./scheduleMgr";
 import { parseShiftWords, type ShiftWord } from "./shiftGrid";
 import { parseShiftText, type ParsedShift } from "./shiftText";
 
@@ -76,6 +77,62 @@ async function prepareImage(file: File): Promise<HTMLCanvasElement | File> {
 }
 
 const IMAGE_EDGE = 1600;
+const SCHEDULE_EDGE = 2200;
+
+function grayOf(canvas: HTMLCanvasElement): Uint8Array {
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return new Uint8Array();
+  const { width, height } = canvas;
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const gray = new Uint8Array(width * height);
+  for (let index = 0, pixel = 0; index < pixels.length; index += 4, pixel += 1) {
+    gray[pixel] = Math.floor((pixels[index]! * 299 + pixels[index + 1]! * 587 + pixels[index + 2]! * 114 + 500) / 1000);
+  }
+  return gray;
+}
+
+function nameImageUrl(source: HTMLCanvasElement, crop: { x: number; y: number; width: number; height: number }): string {
+  const scale = 3;
+  const canvas = globalThis.document.createElement("canvas");
+  canvas.width = Math.max(1, crop.width * scale);
+  canvas.height = Math.max(1, crop.height * scale);
+  const context = canvas.getContext("2d");
+  if (!context) return "";
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingEnabled = false;
+  context.drawImage(source, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
+}
+
+async function canvasFromImage(file: File, maxEdge: number): Promise<HTMLCanvasElement> {
+  const bitmap = await createImageBitmap(file);
+  const longest = Math.max(bitmap.width, bitmap.height);
+  const scale = longest > maxEdge ? maxEdge / longest : 1;
+  const canvas = globalThis.document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    bitmap.close();
+    throw new Error("画像を読み取れませんでした。");
+  }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas;
+}
+
+function shiftsFromSchedule(canvas: HTMLCanvasElement): ParsedShift[] {
+  const shifts = readScheduleMgr(grayOf(canvas), canvas.width, canvas.height);
+  return shifts.map((shift) => ({
+    date: shift.date,
+    start: shift.start,
+    end: shift.end,
+    staffName: "",
+    sourceText: "スケジュールMGR",
+    nameImage: nameImageUrl(canvas, shift.nameCrop),
+  }));
+}
 
 function wordsFromTsv(tsv: string): ShiftWord[] {
   return tsv.split("\n").slice(1).flatMap((line) => {
@@ -181,8 +238,12 @@ export async function readShiftFile(
     const shifts = mergeShifts([parseShiftText(pdf.text), parseShiftWords(pdf.words)]);
     if (shifts.length) return { shifts, text: pdf.text };
   } else {
+    onProgress?.("スケジュール表を確認しています...");
+    const canvas = await canvasFromImage(file, SCHEDULE_EDGE);
+    const schedule = shiftsFromSchedule(canvas);
+    if (schedule.length) return { shifts: schedule, text: "" };
     onProgress?.("画像を整えています...");
-    return recognizeSource(await prepareImage(file), onProgress);
+    return recognizeSource(canvas.width * canvas.height > IMAGE_EDGE * IMAGE_EDGE ? await prepareImage(file) : canvas, onProgress);
   }
 
   const pdfDocument = await getDocument({ data: await file.arrayBuffer() }).promise;

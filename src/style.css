@@ -145,6 +145,9 @@ h1, h2, h3, p { margin-top: 0; }
 .sample-button { display: block; margin: 0 auto 15px; }
 .progress-text { margin: 0 0 10px; text-align: center; }
 .read-preview { max-height: 160px; margin: 0 0 14px; padding: 10px 12px; overflow: auto; border-radius: 10px; background: #f7f8fb; color: var(--muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; text-align: left; }
+.sheet-date { max-width: 220px; margin: 8px 0 4px; }
+.name-cell { display: flex; align-items: center; gap: 8px; }
+.name-thumb { width: 84px; height: 32px; object-fit: contain; image-rendering: pixelated; background: #fff; border: 1px solid #e4e7ec; border-radius: 6px; }
 .preview { margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--line); }
 .preview .panel-heading { margin-bottom: 12px; }
 .preview .panel-heading h3 { font-size: 14px; }

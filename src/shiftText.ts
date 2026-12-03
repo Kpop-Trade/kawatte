@@ -4,6 +4,7 @@ export interface ParsedShift {
   end: string;
   staffName: string;
   sourceText: string;
+  nameImage?: string;
 }
 
 const FULLWIDTH_DIGITS = /[０-９]/g;

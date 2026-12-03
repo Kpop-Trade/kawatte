@@ -142,7 +142,6 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
-  const [readPreview, setReadPreview] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -535,26 +534,23 @@ function App() {
     setError("");
     setNotice("");
     setParsed([]);
-    setReadPreview("");
     try {
       const { readShiftFile } = await import("./shiftParser");
       const extracted: ParsedShift[] = [];
-      const previews: string[] = [];
       for (const [index, file] of selectedFiles.entries()) {
         setFileProgress(`読み取り中 (${index + 1}/${selectedFiles.length}): ${file.name}`);
         const read = await readShiftFile(file, (message) => {
           setFileProgress(`${message} (${index + 1}/${selectedFiles.length})`);
         });
-        extracted.push(...read.shifts.map((row) => ({ ...row, sourceText: file.name })));
-        if (!read.shifts.length && read.text.trim()) previews.push(read.text.trim());
+        extracted.push(...read.shifts.map((row) => ({ ...row, sourceText: row.sourceText || file.name })));
         setParsed([...extracted]);
       }
-      setReadPreview(previews.join("\n").slice(0, 700));
+      const fromSchedule = extracted.some((row) => row.nameImage);
       setNotice(extracted.length
-        ? `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
-        : previews.length
-          ? "日付と勤務時間を対応づけられませんでした。下に、読み取れた文字を出しています。"
-          : "この画像から文字を読み取れませんでした。");
+        ? fromSchedule
+          ? `${extracted.length}人分の時刻を読み取りました。左上の「日付」を入れて、自分の名前だけ入力してください。`
+          : `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
+        : "この画像からシフトを読み取れませんでした。表全体が写っている画像でもう一度お試しください。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ファイルを読み取れませんでした。");
     } finally {
@@ -809,7 +805,7 @@ function App() {
         {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。日付・名前・勤務時間を確認してから登録できます。</p>
+            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表は時刻だけ自動で読み、名前は画像で確認します。</p>
             <label className="file-drop">
               <span className="upload-icon">↑</span><strong>{fileBusy ? "読み取り中..." : "ファイルを選択"}</strong>
               <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
@@ -827,7 +823,21 @@ function App() {
             {fileProgress && <p className="small-text progress-text" role="status">{fileProgress}</p>}
             <button className="text-button sample-button" disabled={fileBusy} onClick={showSample}>サンプルを表示</button>
             {fileName && <p className="small-text muted">選択中: {fileName}</p>}
-            {readPreview && <pre className="read-preview">{readPreview}</pre>}
+            {!!parsed.length && parsed.some((row) => row.nameImage) && (
+              <label className="field sheet-date">
+                <span>この表の日付</span>
+                <input
+                  aria-label="この表の日付"
+                  type="date"
+                  value={parsed[0]?.date ?? ""}
+                  disabled={fileBusy}
+                  onChange={(event) => {
+                    const date = event.target.value;
+                    setParsed((rows) => rows.map((row) => ({ ...row, date })));
+                  }}
+                />
+              </label>
+            )}
             {!!parsed.length && (
               <div className="preview">
                 <div className="panel-heading">
@@ -840,9 +850,14 @@ function App() {
                     const staffName = normalizeName(item.staffName);
                     const matched = staffName.length >= 2 && aliases.some((alias) => staffName.includes(alias) || alias.includes(staffName));
                     return (
-                      <tr key={`${item.date}-${item.start}-${index}`}>
+                      <tr key={`${item.start}-${item.end}-${index}`}>
                         <td><input aria-label="勤務日" type="date" value={item.date} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "date", event.target.value)} /></td>
-                        <td><input aria-label="スタッフ名" value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} /></td>
+                        <td>
+                          <div className="name-cell">
+                            {item.nameImage && <img className="name-thumb" src={item.nameImage} alt="名前の画像" />}
+                            <input aria-label="スタッフ名" placeholder={item.nameImage ? "自分の名前" : ""} value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} />
+                          </div>
+                        </td>
                         <td><input aria-label="開始時刻" type="time" value={item.start} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "start", event.target.value)} /></td>
                         <td><input aria-label="終了時刻" type="time" value={item.end} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "end", event.target.value)} /></td>
                         <td><span className={matched ? "match yes" : "match"}>{matched ? "あなた" : "対象外"}</span></td>
