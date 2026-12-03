@@ -1,4 +1,6 @@
 rules_version = '2';
+// このファイル単体を illit-7ecd4 へデプロイしないこと。
+// 本番は Kpop-Trade/- の firestore.rules に同じ kawatte ルールをマージして配信する。
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -36,12 +38,14 @@ service cloud.firestore {
       return data.keys().hasOnly([
         'nickname',
         'displayName',
+        'staffId',
         'hourlyWage',
         'nightPremium',
         'transportPerShift',
         'createdAt',
         'updatedAt'
-      ]);
+      ])
+      && (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 16));
     }
 
     function validAdminRequestUpdate() {
@@ -77,6 +81,33 @@ service cloud.firestore {
             : 'open');
     }
 
+    function validMember(data) {
+      return data.keys().hasOnly(['roomId', 'staffId', 'name', 'updatedAt'])
+        && data.roomId is string
+        && data.staffId is string
+        && data.staffId.size() >= 4
+        && data.staffId.size() <= 16
+        && data.staffId.matches('^[A-Z0-9]+$')
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 40;
+    }
+
+    match /kawatte_members/{memberId} {
+      allow read: if signedIn() && isRoomAdmin(resource.data.roomId);
+      allow create: if signedIn()
+        && isRoomAdmin(request.resource.data.roomId)
+        && validMember(request.resource.data)
+        && memberId == request.resource.data.roomId + '_' + request.resource.data.staffId;
+      allow update: if signedIn()
+        && isRoomAdmin(resource.data.roomId)
+        && request.resource.data.roomId == resource.data.roomId
+        && request.resource.data.staffId == resource.data.staffId
+        && validMember(request.resource.data)
+        && memberId == resource.data.roomId + '_' + resource.data.staffId;
+      allow delete: if signedIn() && isRoomAdmin(resource.data.roomId);
+    }
+
     match /kawatte_users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create: if signedIn()
@@ -88,11 +119,13 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nickname',
           'displayName',
+          'staffId',
           'hourlyWage',
           'nightPremium',
           'transportPerShift',
           'updatedAt'
-        ]);
+        ])
+        && (!('staffId' in request.resource.data) || (request.resource.data.staffId is string && request.resource.data.staffId.size() <= 16));
       allow delete: if false;
     }
 

@@ -8,6 +8,7 @@ import {
 import {
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -21,6 +22,7 @@ import {
 } from "firebase/firestore";
 import { auth, authPersistenceReady, db, googleProvider } from "./firebase";
 import { isRoomAdmin } from "./roomAccess";
+import { cleanStaffId, idsAlmostMatch, matchRegisteredPerson, type RegisteredMember } from "./personMatch";
 import type { ParsedShift } from "./shiftParser";
 
 type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-import" | "admin-room";
@@ -28,6 +30,7 @@ type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-i
 interface Profile {
   nickname: string;
   displayName: string;
+  staffId: string;
   hourlyWage: number;
   nightPremium: boolean;
   transportPerShift: number;
@@ -39,6 +42,10 @@ interface Room {
   ownerUid: string;
   memberUids: string[];
   adminUids?: string[];
+}
+
+interface StaffMember extends RegisteredMember {
+  id: string;
 }
 
 interface Shift {
@@ -70,10 +77,19 @@ interface ShiftRequest {
 const emptyProfile: Profile = {
   nickname: "",
   displayName: "",
+  staffId: "",
   hourlyWage: 1200,
   nightPremium: true,
   transportPerShift: 0,
 };
+
+function describeError(reason: unknown, fallback: string) {
+  const message = reason instanceof Error ? reason.message : "";
+  if (/insufficient permissions|permission-denied/i.test(message)) {
+    return "参加に必要な権限がありませんでした。通信を確認して、もう一度お試しください。";
+  }
+  return message || fallback;
+}
 
 const localDateKey = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 const today = () => localDateKey(new Date());
@@ -81,7 +97,6 @@ const formatYen = (amount: number) =>
   new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY", maximumFractionDigits: 0 }).format(
     Math.round(amount),
   );
-const normalizeName = (value: string) => value.toLocaleLowerCase().replace(/[\s　]/g, "");
 const isValidShiftRow = (shift: ParsedShift) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(shift.date)) return false;
   const date = new Date(`${shift.date}T00:00:00Z`);
@@ -90,6 +105,19 @@ const isValidShiftRow = (shift: ParsedShift) => {
     && /^([01]\d|2[0-3]):[0-5]\d$/.test(shift.end)
     && Boolean(shift.staffName.trim());
 };
+
+function rowMatch(item: ParsedShift, members: RegisteredMember[]) {
+  return matchRegisteredPerson(
+    { staffId: item.staffId, staffName: item.readName ?? item.staffName },
+    members,
+  );
+}
+
+function shownStaffName(item: ParsedShift, members: RegisteredMember[]) {
+  const decision = rowMatch(item, members);
+  if (item.nameEdited || !decision.member) return item.staffName;
+  return decision.officialName;
+}
 
 function monthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -137,7 +165,9 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [memberIdDraft, setMemberIdDraft] = useState("");
+  const [memberNameDraft, setMemberNameDraft] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -179,7 +209,7 @@ function App() {
           }
         } catch (reason) {
           if (active) {
-            setError(reason instanceof Error ? reason.message : "ユーザープロフィールを読み込めませんでした。");
+            setError(describeError(reason, "ユーザープロフィールを読み込めませんでした。"));
           }
         } finally {
           if (active) setLoading(false);
@@ -219,6 +249,7 @@ function App() {
           setProfile({
             nickname: saved.nickname ?? emptyProfile.nickname,
             displayName: saved.displayName ?? emptyProfile.displayName,
+            staffId: saved.staffId ?? emptyProfile.staffId,
             hourlyWage: saved.hourlyWage ?? emptyProfile.hourlyWage,
             nightPremium: saved.nightPremium ?? emptyProfile.nightPremium,
             transportPerShift: saved.transportPerShift ?? emptyProfile.transportPerShift,
@@ -246,7 +277,7 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    if (!activeRoomId) {
+    if (!activeRoomId || !user) {
       setRequests([]);
       return;
     }
@@ -257,7 +288,7 @@ function App() {
       ),
       (reason) => setError(`募集同期エラー: ${reason.message}`),
     );
-  }, [activeRoomId]);
+  }, [activeRoomId, user]);
 
   useEffect(() => {
     if (rooms.length && !rooms.some((room) => room.id === activeRoomId)) {
@@ -267,6 +298,14 @@ function App() {
 
   const activeRoom = rooms.find((room) => room.id === activeRoomId);
   const canManageActiveRoom = isRoomAdmin(activeRoom, user?.uid);
+  const registeredMembers = useMemo(() => {
+    const list = staffMembers.filter((member) => member.staffId && member.name);
+    const ownId = cleanStaffId(profile.staffId);
+    if (ownId && profile.nickname.trim() && !list.some((member) => cleanStaffId(member.staffId) === ownId)) {
+      list.push({ id: "profile", staffId: ownId, name: profile.nickname.trim() });
+    }
+    return list;
+  }, [staffMembers, profile.staffId, profile.nickname]);
   const adminRooms = rooms.filter((room) => isRoomAdmin(room, user?.uid));
   const isAdminView = tab.startsWith("admin-");
   const currentMonth = monthKey(month);
@@ -291,6 +330,25 @@ function App() {
     if (isAdminView && !canManageActiveRoom) setTab("calendar");
   }, [isAdminView, canManageActiveRoom]);
 
+  useEffect(() => {
+    if (!activeRoomId || !canManageActiveRoom) {
+      setStaffMembers([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, "kawatte_members"), where("roomId", "==", activeRoomId)),
+      (snapshot) => setStaffMembers(snapshot.docs.map((entry) => {
+        const data = entry.data();
+        return {
+          id: entry.id,
+          staffId: typeof data.staffId === "string" ? data.staffId : "",
+          name: typeof data.name === "string" ? data.name : "",
+        };
+      })),
+      (reason) => setError(`メンバー同期エラー: ${reason.message}`),
+    );
+  }, [activeRoomId, canManageActiveRoom]);
+
   const runAction = async (action: () => Promise<void>, successMessage?: string) => {
     setBusy(true);
     setError("");
@@ -299,7 +357,7 @@ function App() {
       await action();
       if (successMessage) setNotice(successMessage);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "処理に失敗しました。");
+      setError(describeError(reason, "処理に失敗しました。"));
     } finally {
       setBusy(false);
     }
@@ -375,6 +433,7 @@ function App() {
       await setDoc(doc(db, "kawatte_users", user.uid), {
         nickname: profile.nickname,
         displayName: profile.displayName,
+        staffId: profile.staffId.trim().toUpperCase(),
         hourlyWage: Math.max(0, Number(profile.hourlyWage) || 0),
         nightPremium: profile.nightPremium,
         transportPerShift: Math.max(0, Number(profile.transportPerShift) || 0),
@@ -383,20 +442,52 @@ function App() {
     }, "設定を保存しました。");
   };
 
+  const saveStaffMember = (event: FormEvent) => {
+    event.preventDefault();
+    if (!user || !activeRoom || !canManageActiveRoom) return;
+    const staffId = cleanStaffId(memberIdDraft);
+    const name = memberNameDraft.trim();
+    if (staffId.length < 4) {
+      setError("スタッフIDは4文字以上にしてください。");
+      return;
+    }
+    if (!name || name.length > 40) {
+      setError("メンバー名を40文字以内で入力してください。");
+      return;
+    }
+    void runAction(async () => {
+      await setDoc(doc(db, "kawatte_members", `${activeRoom.id}_${staffId}`), {
+        roomId: activeRoom.id,
+        staffId,
+        name,
+        updatedAt: serverTimestamp(),
+      });
+      setMemberIdDraft("");
+      setMemberNameDraft("");
+    }, "メンバーを登録しました。");
+  };
+
+  const removeStaffMember = (memberId: string) => {
+    if (!canManageActiveRoom) return;
+    void runAction(async () => {
+      await deleteDoc(doc(db, "kawatte_members", memberId));
+    }, "メンバーを削除しました。");
+  };
+
   const addParsedShifts = () => {
     if (!user || !canManageActiveRoom) {
       setError("シフトの登録はルーム作成者か指定された管理者のみ行えます。");
       return;
     }
-    const aliases = [profile.nickname, profile.displayName, user.displayName ?? ""]
-      .map(normalizeName)
-      .filter((name) => name.length >= 2);
-    const matches = parsed.filter((item) => {
-      const staffName = normalizeName(item.staffName);
-      return aliases.some((alias) => staffName.includes(alias) || alias.includes(staffName));
+    const matches = parsed.flatMap((item) => {
+      const decision = rowMatch(item, registeredMembers);
+      if (!decision.ok || !decision.member) return [];
+      if (!idsAlmostMatch(decision.member.staffId, profile.staffId)) return [];
+      const staffName = shownStaffName(item, registeredMembers).trim();
+      return [{ ...item, staffName }];
     });
     if (!matches.length) {
-      setError("名前が一致するシフトがありません。設定でニックネームを確認してください。");
+      setError("あなたのスタッフIDでOKになった行がありません。IDがほぼ一致し、読み取った名前が登録名と2文字以上そろっている必要があります。");
       return;
     }
     if (matches.some((item) => !isValidShiftRow(item))) {
@@ -483,7 +574,7 @@ function App() {
         ? `ローカル解析で${extracted.length}行を読み取りました。スタッフ名・時刻を確認、修正してから登録してください。`
         : "ローカルOCRで日付やスタッフ行を検出できませんでした。");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "ローカルOCRに失敗しました。");
+      setError(reason instanceof Error ? reason.message : "ファイルを読み取れませんでした。");
     } finally {
       setFileBusy(false);
       setFileProgress("");
@@ -491,9 +582,12 @@ function App() {
   };
 
   const updateParsedShift = (index: number, field: keyof ParsedShift, value: string) => {
-    setParsed((rows) => rows.map((row, rowIndex) =>
-      rowIndex === index ? { ...row, [field]: value } : row,
-    ));
+    setParsed((rows) => rows.map((row, rowIndex) => {
+      if (rowIndex !== index) return row;
+      if (field === "staffName") return { ...row, staffName: value, nameEdited: true };
+      if (field === "staffId") return { ...row, staffId: value, nameEdited: false };
+      return { ...row, [field]: value };
+    }));
   };
 
   const addManualShiftRow = () => {
@@ -504,6 +598,7 @@ function App() {
         start: "09:00",
         end: "17:00",
         staffName: profile.nickname,
+        readName: profile.nickname,
         sourceText: "手動入力",
       },
     ]);
@@ -514,14 +609,13 @@ function App() {
     const next = new Date(`${date1}T00:00:00`);
     next.setDate(next.getDate() + 1);
     const date2 = localDateKey(next);
-    setSelectedFiles([]);
     setFileName("サンプル解析");
     setParsed([
       { date: date1, start: "18:00", end: "22:30", staffName: profile.nickname || "山田 花子", sourceText: `${date1} ${profile.nickname || "山田 花子"} 18:00-22:30` },
       { date: date2, start: "09:00", end: "15:00", staffName: "別のスタッフ", sourceText: `${date2} 別のスタッフ 09:00-15:00` },
     ]);
     setError("");
-    setNotice("サンプルを表示しました（AI解析は行っていません）。名前が一致する行だけ登録されます。");
+    setNotice("サンプルを表示しました。IDがほぼ一致し、名前が2文字以上そろった行だけ登録されます。");
   };
 
   if (loading || (user && !roomsLoaded)) {
