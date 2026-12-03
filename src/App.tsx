@@ -1123,7 +1123,7 @@ function App() {
             roomId={activeRoom.id}
             userId={user.uid}
             userName={user.displayName || "スタッフ"}
-            isAdmin={isRoomAdmin(activeRoom, user.uid)}
+            isAdmin={Boolean(isRoomAdmin(activeRoom, user.uid) && (tab === "admin-requests" || tab === "admin-import" || tab === "admin-room"))}
             myShifts={Array.isArray(shifts) ? shifts : []} allRoomShifts={Array.isArray(shifts) ? shifts : []}
           />
         )}
