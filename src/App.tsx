@@ -477,10 +477,7 @@ function App() {
       setError("シフトの登録はルーム作成者か指定された管理者のみ行えます。");
       return;
     }
-    const matches = parsed.filter((item) => detectsPerson(item, {
-      staffId: profile.staffId,
-      names: [profile.nickname, profile.displayName, user.displayName ?? ""],
-    })).map((item) => ({
+    const matches = parsed.filter((item) => detectsPerson(item, { staffId: profile.staffId })).map((item) => ({
       ...item,
       staffName: item.staffName.trim() || profile.nickname,
     }));
@@ -552,7 +549,7 @@ function App() {
       const fromSchedule = extracted.some((row) => row.nameImage);
       setNotice(extracted.length
         ? fromSchedule
-          ? `${extracted.length}人分を読み取りました。スタッフIDか名前が登録と近ければ「あなた」になります。上の日付を入れて確認してください。`
+          ? `${extracted.length}人分を読み取りました。スタッフIDが一致した行が「あなた」になります。上の日付を入れて確認してください。`
           : `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
         : "この画像からシフトを読み取れませんでした。表全体が写っている画像でもう一度お試しください。");
     } catch (reason) {
@@ -809,7 +806,7 @@ function App() {
         {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表はID・名前・時刻を読み、プロフィールと近ければあなたとして検出します。</p>
+            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表のIDがプロフィールのスタッフIDと一致した行を、あなたとして検出します。</p>
             <label className="file-drop">
               <span className="upload-icon">↑</span><strong>{fileBusy ? "読み取り中..." : "ファイルを選択"}</strong>
               <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
@@ -850,10 +847,7 @@ function App() {
                 </div>
                 <div className="table-scroll"><table><thead><tr><th>日付</th><th>ID</th><th>スタッフ名</th><th>開始</th><th>終了</th><th>一致</th><th></th></tr></thead>
                   <tbody>{parsed.map((item, index) => {
-                    const matched = detectsPerson(item, {
-                      staffId: profile.staffId,
-                      names: [profile.nickname, profile.displayName, user.displayName ?? ""],
-                    });
+                    const matched = detectsPerson(item, { staffId: profile.staffId });
                     return (
                       <tr key={`${item.start}-${item.end}-${index}`}>
                         <td><input aria-label="勤務日" type="date" value={item.date} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "date", event.target.value)} /></td>
@@ -933,7 +927,7 @@ function App() {
               <form className="form-stack" onSubmit={saveProfile}>
                 <label className="field"><span>ニックネーム</span><input value={profile.nickname} onChange={(event) => setProfile({ ...profile, nickname: event.target.value })} required maxLength={40} /></label>
                 <label className="field"><span>スタッフID</span><input value={profile.staffId} onChange={(event) => setProfile({ ...profile, staffId: event.target.value.toUpperCase() })} placeholder="シフト表のID" maxLength={16} autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></label>
-                <p className="small-text muted">シフト表のIDが同じか1文字違い、または名前の半分以上がニックネームと近ければ、その行をあなたとして検出します。</p>
+                <p className="small-text muted">シフト表のIDが、ここに入れたスタッフIDと一致した行だけをあなたとして検出します。</p>
                 <label className="field"><span>Google アカウント表示名</span><input value={profile.displayName} readOnly /></label>
                 <label className="field"><span>時給（円）</span><input type="number" min="0" value={profile.hourlyWage} onChange={(event) => setProfile({ ...profile, hourlyWage: Number(event.target.value) })} required /></label>
                 <label className="check-field"><input type="checkbox" checked={profile.nightPremium} onChange={(event) => setProfile({ ...profile, nightPremium: event.target.checked })} /><span>22:00〜5:00 の勤務に深夜25%割増を適用</span></label>
