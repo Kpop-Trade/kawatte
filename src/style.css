@@ -746,6 +746,7 @@ button, input, select {
 }
 
 .bottom-nav {
+  --active-index: 0;
   position: fixed;
   bottom: calc(14px + env(safe-area-inset-bottom));
   left: 50%;
@@ -754,50 +755,73 @@ button, input, select {
   z-index: 50;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  padding: 7px;
+  padding: 6px;
   border-radius: 999px;
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.42) 0%,
-    rgba(241, 245, 249, 0.24) 50%,
-    rgba(255, 255, 255, 0.36) 100%
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(241, 245, 249, 0.34) 50%,
+    rgba(255, 255, 255, 0.48) 100%
   );
-  backdrop-filter: blur(30px) saturate(210%) brightness(1.06);
-  -webkit-backdrop-filter: blur(30px) saturate(210%) brightness(1.06);
-  border: 1px solid rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(32px) saturate(210%) brightness(1.06);
+  -webkit-backdrop-filter: blur(32px) saturate(210%) brightness(1.06);
+  border: 1px solid rgba(255, 255, 255, 0.88);
   box-shadow:
     0 20px 44px rgba(15, 23, 42, 0.18),
     0 4px 12px rgba(37, 99, 235, 0.12),
-    inset 0 2px 2px rgba(255, 255, 255, 0.95),
-    inset 0 -2px 4px rgba(15, 23, 42, 0.12);
+    inset 0 2px 2px rgba(255, 255, 255, 0.96),
+    inset 0 -2px 4px rgba(15, 23, 42, 0.08);
   animation: glassFloatIn 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both;
   overflow: hidden;
 }
 
-.bottom-nav::before {
+
+.bottom-nav:has(.nav-item:nth-of-type(1).active) { --active-index: 0; }
+.bottom-nav:has(.nav-item:nth-of-type(2).active) { --active-index: 1; }
+.bottom-nav:has(.nav-item:nth-of-type(3).active) { --active-index: 2; }
+
+.nav-glass-pill {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 6px;
+  width: calc((100% - 12px) / 3);
+  border-radius: 999px;
+  background: linear-gradient(
+    135deg,
+    rgba(37, 99, 235, 0.9) 0%,
+    rgba(59, 130, 246, 0.8) 55%,
+    rgba(96, 165, 250, 0.9) 100%
+  );
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 22px rgba(37, 99, 235, 0.38),
+    inset 0 2px 2px rgba(255, 255, 255, 0.9),
+    inset 0 -2px 3px rgba(30, 58, 138, 0.28);
+  transform: translate3d(calc(var(--active-index) * 100%), 0, 0);
+  transition: transform 0.48s cubic-bezier(0.32, 1.38, 0.45, 1);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.nav-glass-pill::after {
   content: "";
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(
-    120deg,
-    rgba(255, 255, 255, 0.95),
-    rgba(255, 255, 255, 0.15) 45%,
-    rgba(147, 197, 253, 0.55) 75%,
-    rgba(255, 255, 255, 0.85)
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
+  top: 2px;
+  left: 12%;
+  right: 12%;
+  height: 42%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0) 100%);
   pointer-events: none;
 }
 
 .nav-item {
   position: relative;
-  overflow: hidden;
-  border: 1px solid transparent;
+  z-index: 1;
+  border: none;
   background: transparent;
   display: flex;
   flex-direction: column;
@@ -807,20 +831,12 @@ button, input, select {
   color: #1e293b;
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.02em;
   padding: 8px 6px;
   border-radius: 999px;
   cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
   transition:
-    transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
-    background 0.28s ease,
-    color 0.24s ease,
-    box-shadow 0.28s ease;
-}
-
-.nav-item:hover {
-  background: rgba(255, 255, 255, 0.35);
+    transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1),
+    color 0.28s ease;
 }
 
 .nav-item:active {
@@ -829,46 +845,20 @@ button, input, select {
 
 .nav-item.active {
   color: #ffffff;
-  background: linear-gradient(
-    135deg,
-    rgba(37, 99, 235, 0.88) 0%,
-    rgba(59, 130, 246, 0.78) 60%,
-    rgba(96, 165, 250, 0.88) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.65);
-  box-shadow:
-    0 10px 24px rgba(37, 99, 235, 0.38),
-    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.85),
-    inset 0 -1.5px 2px rgba(30, 58, 138, 0.25);
-  transform: translateY(-1px) scale(1.03);
-}
-
-.nav-item.active::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 45%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.45),
-    transparent
-  );
-  animation: glassShimmer 0.75s cubic-bezier(0.22, 1, 0.36, 1) 1;
-  pointer-events: none;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  transform: translateY(-0.5px);
 }
 
 .nav-icon {
   font-size: 18px;
   line-height: 1;
-  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.12));
-  transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .nav-item.active .nav-icon {
-  transform: scale(1.18) translateY(-1px);
+  transform: scale(1.16) translateY(-1px);
 }
 
 .spinner {

@@ -1117,6 +1117,7 @@ function App() {
       </main>
 
       <nav className="bottom-nav" aria-label="メインナビゲーション">
+            <div className="nav-glass-pill" aria-hidden="true" />
         {!isAdminView ? (
           <>
             <button className={tab === "calendar" ? "nav-item active" : "nav-item"} onClick={() => setTab("calendar")}>
