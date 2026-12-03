@@ -572,6 +572,32 @@ function App() {
     ]);
   };
 
+
+  const shareRoomInvite = async () => {
+    if (!activeRoom) return;
+    const shareUrl = window.location.origin + window.location.pathname;
+    const shareText = `【KAWATTE シフト招待】\n店舗・ルーム: ${activeRoom?.name ?? ""}\nルームID (招待コード): ${activeRoom?.id ?? ""}\n\n下のリンクからログインしてルームIDを入力してください👇`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `KAWATTE - ${activeRoom?.name ?? ""} 招待`,
+          text: shareText,
+          url: shareUrl,
+        });
+        setNotice("招待リンクをシェアしました。");
+        return;
+      } catch (err) {
+        if ((err as Error)?.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
+      setNotice("招待メッセージとURLをクリップボードにコピーしました！");
+    } catch {
+      setError("共有に失敗しました。ルームIDを長押ししてコピーしてください。");
+    }
+  };
+
   const showSample = () => {
     const date1 = today();
     const next = new Date(`${date1}T00:00:00`);
@@ -595,6 +621,24 @@ function App() {
       <main className="login-screen">
         <section className="login-card">
           <div className="brand-mark">k</div>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "10px" }}>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => void shareRoomInvite()}
+                  >
+                    📤 SNSでシェア
+                  </button>
+                  <a
+                    className="secondary-button"
+                    href={`https://line.me/R/msg/text/?${encodeURIComponent(`【KAWATTE シフト招待】${activeRoom?.name ?? ""}\nルームID: ${activeRoom?.id ?? ""}\n${window.location.origin + window.location.pathname}`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    💬 LINEで送る
+                  </a>
+                </div>
           <p className="eyebrow">SHIFT, MADE SIMPLE</p>
           <h1>シフトを、もっと<br />自分らしく。</h1>
           <p className="muted">予定も、代打も、給与の見込みも。<br />必要な情報をひとつの場所に。</p>
