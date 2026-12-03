@@ -1,3 +1,4 @@
+import { StoreBonusAndToolsPanel } from "./StoreBonusPanel";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   onAuthStateChanged,
@@ -1116,7 +1117,16 @@ function App() {
         )}
       </main>
 
-      <nav className="bottom-nav" aria-label="メインナビゲーション">
+      {activeRoom && user && (
+          <StoreBonusAndToolsPanel
+            roomId={activeRoom.id}
+            userId={user.uid}
+            userName={user.displayName || "スタッフ"}
+            isAdmin={Boolean(activeRoom.ownerUid === user.uid || activeRoom.adminUids?.includes(user.uid))}
+            myShifts={[]}
+          />
+        )}
+        <nav className="bottom-nav" aria-label="メインナビゲーション">
             <div className="nav-glass-pill" aria-hidden="true" />
         {!isAdminView ? (
           <>
