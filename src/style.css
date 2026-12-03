@@ -160,6 +160,12 @@ td input.id-input { width: 92px; min-width: 84px; letter-spacing: 0.03em; }
 .preview-actions { display: flex; justify-content: space-between; gap: 10px; }
 .match { color: #9aa1aa; font-size: 10px; }
 .match.yes { color: #3a9a72; font-weight: 600; }
+.match.warn { color: #b07a1a; font-weight: 600; }
+.read-name { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+.member-register { margin: 8px 0 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.member-register h3 { font-size: 14px; }
+.member-register .secondary-button { margin-top: 12px; }
+.member-register .member-row code { margin-right: 8px; color: var(--ink); font-size: 12px; }
 .check-field { display: flex; align-items: center; gap: 9px; color: #555e69; font-size: 12px; }
 .check-field input { accent-color: var(--accent); }
 .admin-panel { align-self: start; }

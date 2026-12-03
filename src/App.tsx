@@ -8,6 +8,7 @@ import {
 import {
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -21,7 +22,7 @@ import {
 } from "firebase/firestore";
 import { auth, authPersistenceReady, db, googleProvider } from "./firebase";
 import { isRoomAdmin } from "./roomAccess";
-import { detectsPerson } from "./personMatch";
+import { cleanStaffId, idsAlmostMatch, matchRegisteredPerson, type RegisteredMember } from "./personMatch";
 import type { ParsedShift } from "./shiftParser";
 
 type AppTab = "calendar" | "requests" | "settings" | "admin-requests" | "admin-import" | "admin-room";
@@ -41,6 +42,10 @@ interface Room {
   ownerUid: string;
   memberUids: string[];
   adminUids?: string[];
+}
+
+interface StaffMember extends RegisteredMember {
+  id: string;
 }
 
 interface Shift {
@@ -101,6 +106,19 @@ const isValidShiftRow = (shift: ParsedShift) => {
     && Boolean(shift.staffName.trim());
 };
 
+function rowMatch(item: ParsedShift, members: RegisteredMember[]) {
+  return matchRegisteredPerson(
+    { staffId: item.staffId, staffName: item.readName ?? item.staffName },
+    members,
+  );
+}
+
+function shownStaffName(item: ParsedShift, members: RegisteredMember[]) {
+  const decision = rowMatch(item, members);
+  if (item.nameEdited || !decision.member) return item.staffName;
+  return decision.officialName;
+}
+
 function monthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
@@ -144,6 +162,9 @@ function App() {
   const [fileName, setFileName] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [memberIdDraft, setMemberIdDraft] = useState("");
+  const [memberNameDraft, setMemberNameDraft] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -253,7 +274,7 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    if (!activeRoomId) {
+    if (!activeRoomId || !user) {
       setRequests([]);
       return;
     }
@@ -264,7 +285,7 @@ function App() {
       ),
       (reason) => setError(`募集同期エラー: ${reason.message}`),
     );
-  }, [activeRoomId]);
+  }, [activeRoomId, user]);
 
   useEffect(() => {
     if (rooms.length && !rooms.some((room) => room.id === activeRoomId)) {
@@ -274,6 +295,14 @@ function App() {
 
   const activeRoom = rooms.find((room) => room.id === activeRoomId);
   const canManageActiveRoom = isRoomAdmin(activeRoom, user?.uid);
+  const registeredMembers = useMemo(() => {
+    const list = staffMembers.filter((member) => member.staffId && member.name);
+    const ownId = cleanStaffId(profile.staffId);
+    if (ownId && profile.nickname.trim() && !list.some((member) => cleanStaffId(member.staffId) === ownId)) {
+      list.push({ id: "profile", staffId: ownId, name: profile.nickname.trim() });
+    }
+    return list;
+  }, [staffMembers, profile.staffId, profile.nickname]);
   const adminRooms = rooms.filter((room) => isRoomAdmin(room, user?.uid));
   const isAdminView = tab.startsWith("admin-");
   const currentMonth = monthKey(month);
@@ -297,6 +326,25 @@ function App() {
   useEffect(() => {
     if (isAdminView && !canManageActiveRoom) setTab("calendar");
   }, [isAdminView, canManageActiveRoom]);
+
+  useEffect(() => {
+    if (!activeRoomId || !canManageActiveRoom) {
+      setStaffMembers([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, "kawatte_members"), where("roomId", "==", activeRoomId)),
+      (snapshot) => setStaffMembers(snapshot.docs.map((entry) => {
+        const data = entry.data();
+        return {
+          id: entry.id,
+          staffId: typeof data.staffId === "string" ? data.staffId : "",
+          name: typeof data.name === "string" ? data.name : "",
+        };
+      })),
+      (reason) => setError(`メンバー同期エラー: ${reason.message}`),
+    );
+  }, [activeRoomId, canManageActiveRoom]);
 
   const runAction = async (action: () => Promise<void>, successMessage?: string) => {
     setBusy(true);
@@ -472,17 +520,52 @@ function App() {
     }, "設定を保存しました。");
   };
 
+  const saveStaffMember = (event: FormEvent) => {
+    event.preventDefault();
+    if (!user || !activeRoom || !canManageActiveRoom) return;
+    const staffId = cleanStaffId(memberIdDraft);
+    const name = memberNameDraft.trim();
+    if (staffId.length < 4) {
+      setError("スタッフIDは4文字以上にしてください。");
+      return;
+    }
+    if (!name || name.length > 40) {
+      setError("メンバー名を40文字以内で入力してください。");
+      return;
+    }
+    void runAction(async () => {
+      await setDoc(doc(db, "kawatte_members", `${activeRoom.id}_${staffId}`), {
+        roomId: activeRoom.id,
+        staffId,
+        name,
+        updatedAt: serverTimestamp(),
+      });
+      setMemberIdDraft("");
+      setMemberNameDraft("");
+    }, "メンバーを登録しました。");
+  };
+
+  const removeStaffMember = (memberId: string) => {
+    if (!canManageActiveRoom) return;
+    void runAction(async () => {
+      await deleteDoc(doc(db, "kawatte_members", memberId));
+    }, "メンバーを削除しました。");
+  };
+
   const addParsedShifts = () => {
     if (!user || !canManageActiveRoom) {
       setError("シフトの登録はルーム作成者か指定された管理者のみ行えます。");
       return;
     }
-    const matches = parsed.filter((item) => detectsPerson(item, { staffId: profile.staffId })).map((item) => ({
-      ...item,
-      staffName: item.staffName.trim() || profile.nickname,
-    }));
+    const matches = parsed.flatMap((item) => {
+      const decision = rowMatch(item, registeredMembers);
+      if (!decision.ok || !decision.member) return [];
+      if (!idsAlmostMatch(decision.member.staffId, profile.staffId)) return [];
+      const staffName = shownStaffName(item, registeredMembers).trim();
+      return [{ ...item, staffName }];
+    });
     if (!matches.length) {
-      setError("名前が一致するシフトがありません。設定でニックネームを確認してください。");
+      setError("あなたのスタッフIDでOKになった行がありません。IDがほぼ一致し、読み取った名前が登録名と2文字以上そろっている必要があります。");
       return;
     }
     if (matches.some((item) => !isValidShiftRow(item))) {
@@ -543,13 +626,18 @@ function App() {
         const read = await readShiftFile(file, (message) => {
           setFileProgress(`${message} (${index + 1}/${selectedFiles.length})`);
         });
-        extracted.push(...read.shifts.map((row) => ({ ...row, sourceText: row.sourceText || file.name })));
+        extracted.push(...read.shifts.map((row) => ({
+          ...row,
+          sourceText: row.sourceText || file.name,
+          readName: row.readName ?? row.staffName,
+          nameEdited: false,
+        })));
         setParsed([...extracted]);
       }
       const fromSchedule = extracted.some((row) => row.nameImage);
       setNotice(extracted.length
         ? fromSchedule
-          ? `${extracted.length}人分を読み取りました。スタッフIDが一致した行が「あなた」になります。上の日付を入れて確認してください。`
+          ? `${extracted.length}人分を読み取りました。IDが登録メンバーとほぼ同じ行は、登録してある名前を表示します。読み取った名前と2文字以上そろっていればOKです。`
           : `${extracted.length}件を読み取りました。確認・修正してから登録してください。`
         : "この画像からシフトを読み取れませんでした。表全体が写っている画像でもう一度お試しください。");
     } catch (reason) {
@@ -561,9 +649,12 @@ function App() {
   };
 
   const updateParsedShift = (index: number, field: keyof ParsedShift, value: string) => {
-    setParsed((rows) => rows.map((row, rowIndex) =>
-      rowIndex === index ? { ...row, [field]: value } : row,
-    ));
+    setParsed((rows) => rows.map((row, rowIndex) => {
+      if (rowIndex !== index) return row;
+      if (field === "staffName") return { ...row, staffName: value, nameEdited: true };
+      if (field === "staffId") return { ...row, staffId: value, nameEdited: false };
+      return { ...row, [field]: value };
+    }));
   };
 
   const addManualShiftRow = () => {
@@ -574,6 +665,7 @@ function App() {
         start: "09:00",
         end: "17:00",
         staffName: profile.nickname,
+        readName: profile.nickname,
         sourceText: "手動入力",
       },
     ]);
@@ -590,7 +682,7 @@ function App() {
       { date: date2, start: "09:00", end: "15:00", staffName: "別のスタッフ", sourceText: `${date2} 別のスタッフ 09:00-15:00` },
     ]);
     setError("");
-    setNotice("サンプルを表示しました。名前が一致する行だけ登録されます。");
+    setNotice("サンプルを表示しました。IDがほぼ一致し、名前が2文字以上そろった行だけ登録されます。");
   };
 
   if (loading || (user && !roomsLoaded)) {
@@ -806,7 +898,28 @@ function App() {
         {tab === "admin-import" && canManageActiveRoom && (
           <section className="panel import-panel">
             <p className="eyebrow">SHIFT SHEET READER</p><h2>シフト表を読み込む</h2>
-            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。スケジュール表のIDがプロフィールのスタッフIDと一致した行を、あなたとして検出します。</p>
+            <p className="muted">この端末の中だけでシフト表を読み取ります。画像やPDFは外部に送りません。読み取ったIDが登録メンバーと1文字以内で一致したら、そのIDに紐づいた名前を表示します。読み取った名前と2文字以上そろっていればOKです。</p>
+            <form className="member-register" onSubmit={saveStaffMember}>
+              <div className="panel-heading">
+                <div><p className="eyebrow">MEMBER IDS</p><h3>メンバーのIDと名前</h3></div>
+              </div>
+              <p className="small-text muted">シフト表を読む前に、スタッフIDと正確な名前を登録してください。同じIDを入れると名前を上書きします。</p>
+              <div className="form-row">
+                <label className="field"><span>スタッフID</span><input value={memberIdDraft} onChange={(event) => setMemberIdDraft(event.target.value.toUpperCase())} placeholder="QA6331" maxLength={16} autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></label>
+                <label className="field"><span>名前</span><input value={memberNameDraft} onChange={(event) => setMemberNameDraft(event.target.value)} placeholder="山田花子" maxLength={40} /></label>
+              </div>
+              <button className="secondary-button" disabled={busy} type="submit">メンバーを登録</button>
+              {!!staffMembers.length && (
+                <div className="member-list">
+                  {staffMembers.map((member) => (
+                    <div className="member-row" key={member.id}>
+                      <span><code>{member.staffId}</code> {member.name}</span>
+                      <button className="text-button" type="button" disabled={busy} onClick={() => removeStaffMember(member.id)}>削除</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
             <label className="file-drop">
               <span className="upload-icon">↑</span><strong>{fileBusy ? "読み取り中..." : "ファイルを選択"}</strong>
               <span className="small-text muted">PDF / PNG / JPG / WEBP</span>
@@ -847,7 +960,10 @@ function App() {
                 </div>
                 <div className="table-scroll"><table><thead><tr><th>日付</th><th>ID</th><th>スタッフ名</th><th>開始</th><th>終了</th><th>一致</th><th></th></tr></thead>
                   <tbody>{parsed.map((item, index) => {
-                    const matched = detectsPerson(item, { staffId: profile.staffId });
+                    const decision = rowMatch(item, registeredMembers);
+                    const nameValue = shownStaffName(item, registeredMembers);
+                    const readName = item.readName ?? "";
+                    const status = decision.ok ? "OK" : decision.member ? "要確認" : "対象外";
                     return (
                       <tr key={`${item.start}-${item.end}-${index}`}>
                         <td><input aria-label="勤務日" type="date" value={item.date} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "date", event.target.value)} /></td>
@@ -855,12 +971,15 @@ function App() {
                         <td>
                           <div className="name-cell">
                             {item.nameImage && <img className="name-thumb" src={item.nameImage} alt="名前の画像" />}
-                            <input aria-label="スタッフ名" placeholder={item.nameImage ? "名前" : ""} value={item.staffName} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} />
+                            <div>
+                              <input aria-label="スタッフ名" placeholder={item.nameImage ? "名前" : ""} value={nameValue} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "staffName", event.target.value)} />
+                              {decision.member && readName && readName !== nameValue && <span className="read-name">読み取り: {readName}</span>}
+                            </div>
                           </div>
                         </td>
                         <td><input aria-label="開始時刻" type="time" value={item.start} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "start", event.target.value)} /></td>
                         <td><input aria-label="終了時刻" type="time" value={item.end} disabled={fileBusy} onChange={(event) => updateParsedShift(index, "end", event.target.value)} /></td>
-                        <td><span className={matched ? "match yes" : "match"}>{matched ? "あなた" : "対象外"}</span></td>
+                        <td><span className={decision.ok ? "match yes" : decision.member ? "match warn" : "match"}>{status}</span></td>
                         <td><button className="text-button" aria-label="行を削除" disabled={fileBusy} onClick={() => setParsed((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>削除</button></td>
                       </tr>
                     );
@@ -927,7 +1046,7 @@ function App() {
               <form className="form-stack" onSubmit={saveProfile}>
                 <label className="field"><span>ニックネーム</span><input value={profile.nickname} onChange={(event) => setProfile({ ...profile, nickname: event.target.value })} required maxLength={40} /></label>
                 <label className="field"><span>スタッフID</span><input value={profile.staffId} onChange={(event) => setProfile({ ...profile, staffId: event.target.value.toUpperCase() })} placeholder="シフト表のID" maxLength={16} autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></label>
-                <p className="small-text muted">シフト表のIDが、ここに入れたスタッフIDと一致した行だけをあなたとして検出します。</p>
+                <p className="small-text muted">シフト表のIDが、ここに入れたスタッフIDとほぼ同じで、読み取った名前がニックネームと2文字以上そろった行を、あなたとして登録します。他の人の名前は、シフト取込のメンバー登録にIDとセットで入れておきます。</p>
                 <label className="field"><span>Google アカウント表示名</span><input value={profile.displayName} readOnly /></label>
                 <label className="field"><span>時給（円）</span><input type="number" min="0" value={profile.hourlyWage} onChange={(event) => setProfile({ ...profile, hourlyWage: Number(event.target.value) })} required /></label>
                 <label className="check-field"><input type="checkbox" checked={profile.nightPremium} onChange={(event) => setProfile({ ...profile, nightPremium: event.target.checked })} /><span>22:00〜5:00 の勤務に深夜25%割増を適用</span></label>

@@ -6,6 +6,8 @@ export interface ParsedShift {
   sourceText: string;
   staffId?: string;
   nameImage?: string;
+  readName?: string;
+  nameEdited?: boolean;
 }
 
 const FULLWIDTH_DIGITS = /[０-９]/g;
