@@ -8,7 +8,6 @@ import {
 import {
   arrayUnion,
   collection,
-  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -163,11 +162,10 @@ function App() {
   const [selectedDate, setSelectedDate] = useState(today());
   const [parsed, setParsed] = useState<ParsedShift[]>([]);
   const [fileName, setFileName] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
-  const [memberIdDraft, setMemberIdDraft] = useState("");
-  const [memberNameDraft, setMemberNameDraft] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -442,37 +440,7 @@ function App() {
     }, "設定を保存しました。");
   };
 
-  const saveStaffMember = (event: FormEvent) => {
-    event.preventDefault();
-    if (!user || !activeRoom || !canManageActiveRoom) return;
-    const staffId = cleanStaffId(memberIdDraft);
-    const name = memberNameDraft.trim();
-    if (staffId.length < 4) {
-      setError("スタッフIDは4文字以上にしてください。");
-      return;
-    }
-    if (!name || name.length > 40) {
-      setError("メンバー名を40文字以内で入力してください。");
-      return;
-    }
-    void runAction(async () => {
-      await setDoc(doc(db, "kawatte_members", `${activeRoom.id}_${staffId}`), {
-        roomId: activeRoom.id,
-        staffId,
-        name,
-        updatedAt: serverTimestamp(),
-      });
-      setMemberIdDraft("");
-      setMemberNameDraft("");
-    }, "メンバーを登録しました。");
-  };
 
-  const removeStaffMember = (memberId: string) => {
-    if (!canManageActiveRoom) return;
-    void runAction(async () => {
-      await deleteDoc(doc(db, "kawatte_members", memberId));
-    }, "メンバーを削除しました。");
-  };
 
   const addParsedShifts = () => {
     if (!user || !canManageActiveRoom) {
