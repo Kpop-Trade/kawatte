@@ -229,6 +229,17 @@ export function StoreBonusAndToolsPanel({
     <div style={{ marginTop: "14px" }}>
       {toast && <div className="notice-banner">{toast}</div>}
 
+
+      {/* 当日のアップ時間変更・担当者交代クイック反映 */}
+      <section className="panel">
+        <span className="eyebrow">REALTIME SHIFT ADJUSTMENT</span>
+        <h2>⏱ 当日のアップ時間変更・交代反映</h2>
+        <p>
+          急な早上がり・残業（アップ時間変更）や当日の人交代を反映すると、<strong>給与見込み</strong>と<strong>土日祝・特定日ポイント（実際に出勤した人へ付与）</strong>が自動で再計算されます。
+        </p>
+        <QuickShiftAdjuster roomId={roomId} userId={userId} userName={userName} />
+      </section>
+
       {/* 店舗独自：土日祝＆特定日2倍ポイントカード */}
       <section className="panel">
         <span className="eyebrow">STORE POINT REWARD（当月限定・持ち越しなし）</span>
@@ -465,6 +476,112 @@ export function StoreBonusAndToolsPanel({
           </button>
         </div>
       </section>
+    </div>
+  );
+}
+
+
+function QuickShiftAdjuster({
+  roomId,
+  userId,
+  userName,
+}: {
+  roomId: string;
+  userId: string;
+  userName: string;
+}) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const [targetDate, setTargetDate] = useState(todayStr);
+  const [changeType, setChangeType] = useState<"time" | "swap_in" | "swap_out">("time");
+  const [newStart, setNewStart] = useState("17:00");
+  const [newEnd, setNewEnd] = useState("22:00");
+  const [partnerName, setPartnerName] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  const applyAdjustment = async () => {
+    const adjId = `adj_${targetDate}_${userId}`;
+    await setDoc(
+      doc(db, "rooms", roomId, "extras", adjId),
+      {
+        date: targetDate,
+        userId,
+        userName,
+        changeType,
+        start: newStart,
+        end: newEnd,
+        partnerName,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    if (changeType === "time") {
+      setSavedMsg(`${targetDate} の勤務時間を ${newStart}〜${newEnd} に更新しました。`);
+    } else if (changeType === "swap_in") {
+      setSavedMsg(`${targetDate} の代打出勤（${partnerName || "交代相手"}の代わり）を反映しました！土日祝ポイント対象に加算されます。`);
+    } else {
+      setSavedMsg(`${targetDate} の交代休み（${partnerName || "代打スタッフ"}へ引継）を反映しました。`);
+    }
+  };
+
+  return (
+    <div>
+      {savedMsg && <div className="notice-banner">{savedMsg}</div>}
+      <div className="field-grid">
+        <div>
+          <label>対象日（当日・直近）</label>
+          <input type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} />
+        </div>
+        <div>
+          <label>変更内容</label>
+          <select value={changeType} onChange={(e) => setChangeType(e.target.value as "time" | "swap_in" | "swap_out")}>
+            <option value="time">⏱ アップ時間変更（早上がり・残業）</option>
+            <option value="swap_in">🙋 自分が代打で入った（出勤追加）</option>
+            <option value="swap_out">🔄 他の人に代わってもらった（休み）</option>
+          </select>
+        </div>
+      </div>
+
+      {changeType === "time" ? (
+        <div className="field-grid">
+          <div>
+            <label>変更後のイン時間</label>
+            <input type="time" value={newStart} onChange={(e) => setNewStart(e.target.value)} />
+          </div>
+          <div>
+            <label>変更後のアップ時間</label>
+            <input type="time" value={newEnd} onChange={(e) => setNewEnd(e.target.value)} />
+          </div>
+        </div>
+      ) : (
+        <div className="field-grid">
+          <div>
+            <label>{changeType === "swap_in" ? "誰の代打で入ったか" : "誰に代わってもらったか"}</label>
+            <input
+              type="text"
+              placeholder="スタッフ名を入力"
+              value={partnerName}
+              onChange={(e) => setPartnerName(e.target.value)}
+            />
+          </div>
+          <div>
+            <label>実際の勤務時間（アップ時間）</label>
+            <input
+              type="text"
+              placeholder="例: 17:00〜22:00"
+              value={`${newStart}〜${newEnd}`}
+              onChange={(e) => {
+                const [s, en] = e.target.value.split("〜");
+                if (s) setNewStart(s);
+                if (en) setNewEnd(en);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <button type="button" className="primary-button" onClick={() => void applyAdjustment()}>
+        変更を確定して給与・ポイントに反映
+      </button>
     </div>
   );
 }
