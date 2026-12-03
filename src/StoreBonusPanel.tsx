@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { collection, doc, onSnapshot, query, setDoc, where } from "firebase/firestore";
+import { collection, deleteDoc, doc, onSnapshot, query, setDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
 
 export interface ShiftLite {
@@ -77,13 +77,11 @@ export function downloadShiftsICS(shifts: ShiftLite[], roomName: string) {
   URL.revokeObjectURL(url);
 }
 
-interface AdminAdjustment {
+interface PointAttendanceRecord {
   id: string;
   date: string;
   staffName: string;
-  action: "time_change" | "swap_in" | "swap_out";
-  start: string;
-  end: string;
+  points: number;
 }
 
 export function StoreBonusAndToolsPanel({
@@ -92,12 +90,14 @@ export function StoreBonusAndToolsPanel({
   userName,
   isAdmin,
   myShifts,
+  staffCandidates = [],
 }: {
   roomId: string;
   userId: string;
   userName: string;
   isAdmin: boolean;
   myShifts: ShiftLite[];
+  staffCandidates?: string[];
 }) {
   const now = new Date();
   const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -107,16 +107,13 @@ export function StoreBonusAndToolsPanel({
   const [newDoubleDate, setNewDoubleDate] = useState("");
   const [redeemedCount, setRedeemedCount] = useState(0);
   const [redeemHistory, setRedeemHistory] = useState<string[]>([]);
-  const [adjustments, setAdjustments] = useState<AdminAdjustment[]>([]);
+  const [pointRecords, setPointRecords] = useState<PointAttendanceRecord[]>([]);
   const [fuyoLimit, setFuyoLimit] = useState<number>(1030000);
   const [toast, setToast] = useState("");
 
-  // 管理者専用：当日変更フォーム
-  const [adjDate, setAdjDate] = useState(todayStr);
-  const [adjStaff, setAdjStaff] = useState("");
-  const [adjAction, setAdjAction] = useState<"time_change" | "swap_in" | "swap_out">("time_change");
-  const [adjStart, setAdjStart] = useState("17:00");
-  const [adjEnd, setAdjEnd] = useState("22:00");
+  // 管理者ワンタップ用：対象日（初期値は今日）＆新規スタッフ名追加
+  const [targetDate, setTargetDate] = useState(todayStr);
+  const [customStaffInput, setCustomStaffInput] = useState("");
 
   useEffect(() => {
     if (!roomId) return;
@@ -126,17 +123,20 @@ export function StoreBonusAndToolsPanel({
         setDoubleDays(Array.isArray(d.doubleDays) ? d.doubleDays : []);
       }
     });
-    const qAdj = query(collection(db, "rooms", roomId, "adminAdjustments"), where("date", ">=", `${currentMonth}-01`));
-    const unsubAdj = onSnapshot(qAdj, (snap) => {
-      const list: AdminAdjustment[] = [];
+    const qPts = query(
+      collection(db, "rooms", roomId, "pointAttendance"),
+      where("date", ">=", `${currentMonth}-01`)
+    );
+    const unsubPts = onSnapshot(qPts, (snap) => {
+      const list: PointAttendanceRecord[] = [];
       snap.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...(docSnap.data() as Omit<AdminAdjustment, "id">) });
+        list.push({ id: docSnap.id, ...(docSnap.data() as Omit<PointAttendanceRecord, "id">) });
       });
-      setAdjustments(list);
+      setPointRecords(list);
     });
     return () => {
       unsubConfig();
-      unsubAdj();
+      unsubPts();
     };
   }, [roomId, currentMonth]);
 
@@ -159,34 +159,24 @@ export function StoreBonusAndToolsPanel({
     return () => unsubUser();
   }, [roomId, userId, currentMonth]);
 
-  // 管理者確定済みの当日変更を反映した出勤日セットを算出
-  const myAdjustments = adjustments.filter((a) => a.staffName.trim() === userName.trim());
-  const swappedOutDates = new Set(myAdjustments.filter((a) => a.action === "swap_out").map((a) => a.date));
-  const swappedInDates = myAdjustments.filter((a) => a.action === "swap_in").map((a) => a.date);
-
-  const activeWorkDates = new Set<string>();
-  myShifts
-    .filter((s) => s.date.startsWith(currentMonth) && !swappedOutDates.has(s.date))
-    .forEach((s) => activeWorkDates.add(s.date));
-  swappedInDates.forEach((d) => {
-    if (d.startsWith(currentMonth)) activeWorkDates.add(d);
-  });
-
-  let earnedPoints = 0;
-  activeWorkDates.forEach((dateStr) => {
-    if (doubleDays.includes(dateStr)) {
-      earnedPoints += 2;
-    } else if (isWeekendOrHoliday(dateStr)) {
-      earnedPoints += 1;
-    }
-  });
+  // 自分の今月獲得ポイント（管理者がワンタップ登録した出勤記録のみ合算）
+  const myPointLogs = pointRecords.filter(
+    (r) => r.date.startsWith(currentMonth) && r.staffName.trim() === userName.trim()
+  );
+  const earnedPoints = myPointLogs.reduce((sum, r) => {
+    const pt = doubleDays.includes(r.date) ? 2 : 1;
+    return sum + pt;
+  }, 0);
 
   // 引換後はポイント消滅・翌月持ち越しなし
   const currentPoints = redeemedCount > 0 ? 0 : earnedPoints;
 
   const handleRedeem = async (label: string, reqPt: number) => {
     if (currentPoints < reqPt) return;
-    const nextHistory = [...redeemHistory, `${new Date().toLocaleDateString("ja-JP")}：${label}（${reqPt}pt消化）`];
+    const nextHistory = [
+      ...redeemHistory,
+      `${new Date().toLocaleDateString("ja-JP")}：${label}（${reqPt}pt利用・残pt消滅）`,
+    ];
     await setDoc(
       doc(db, "rooms", roomId, "extras", `user_${userId}_${currentMonth}`),
       { redeemedCount: redeemedCount + 1, redeemHistory: nextHistory },
@@ -195,20 +185,26 @@ export function StoreBonusAndToolsPanel({
     setToast(`「${label}」と引き換えました！当月ポイントは0ptにリセットされました。`);
   };
 
-  // 管理者専用：当日のアップ時間変更・人交代を保存
-  const saveAdminAdjustment = async () => {
-    if (!isAdmin || !adjStaff.trim() || !adjDate) return;
-    const docId = `${adjDate}_${adjStaff.trim()}`;
-    await setDoc(doc(db, "rooms", roomId, "adminAdjustments", docId), {
-      date: adjDate,
-      staffName: adjStaff.trim(),
-      action: adjAction,
-      start: adjStart,
-      end: adjEnd,
-      updatedAt: new Date().toISOString(),
-    });
-    setToast(`${adjDate}（${adjStaff.trim()}）の当日変更を管理者権限で確定しました。`);
-    setAdjStaff("");
+  // 管理者専用：土日祝・特定日の出勤をワンタップでON/OFF
+  const isTargetBonusDay = isWeekendOrHoliday(targetDate) || doubleDays.includes(targetDate);
+  const targetPointUnit = doubleDays.includes(targetDate) ? 2 : 1;
+
+  const toggleStaffPointAttendance = async (staff: string) => {
+    if (!isAdmin || !staff.trim() || !targetDate) return;
+    const cleanName = staff.trim();
+    const docId = `${targetDate}_${cleanName}`;
+    const existing = pointRecords.find((r) => r.id === docId);
+    if (existing) {
+      await deleteDoc(doc(db, "rooms", roomId, "pointAttendance", docId));
+      setToast(`${targetDate} の「${cleanName}」の出勤チェックを解除しました。`);
+    } else {
+      await setDoc(doc(db, "rooms", roomId, "pointAttendance", docId), {
+        date: targetDate,
+        staffName: cleanName,
+        points: targetPointUnit,
+      });
+      setToast(`${targetDate} に「${cleanName}」の出勤（+${targetPointUnit}pt）を登録しました！`);
+    }
   };
 
   const addDoubleDay = async () => {
@@ -225,6 +221,15 @@ export function StoreBonusAndToolsPanel({
     await setDoc(doc(db, "rooms", roomId, "extras", "config"), { doubleDays: next }, { merge: true });
   };
 
+  // ワンタップボタン用のスタッフ候補リスト（シフト登場スタッフ＋過去チェック済みスタッフ）
+  const allStaffNames = Array.from(
+    new Set([
+      ...staffCandidates,
+      ...myShifts.map((s) => s.staffName || "").filter(Boolean),
+      ...pointRecords.map((r) => r.staffName).filter(Boolean),
+    ])
+  ).filter(Boolean);
+
   const currentYear = String(now.getFullYear());
   const ytdPay = myShifts
     .filter((s) => s.date.startsWith(currentYear))
@@ -235,11 +240,11 @@ export function StoreBonusAndToolsPanel({
     <div style={{ marginTop: "12px" }}>
       {toast && <div className="notice-banner">{toast}</div>}
 
-      {/* 店舗ポイントカード（コンパクト表示） */}
+      {/* 店舗ポイントカード（スタッフ確認＆引換用） */}
       <section className="panel">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
           <div>
-            <span className="eyebrow">STORE POINT（当月限定）</span>
+            <span className="eyebrow">STORE POINT（当月限定・持ち越しなし）</span>
             <h2 style={{ marginBottom: 0 }}>✨ 土日祝＆特定日ポイント</h2>
           </div>
           <div style={{ textAlign: "right" }}>
@@ -248,7 +253,7 @@ export function StoreBonusAndToolsPanel({
           </div>
         </div>
         <p style={{ fontSize: "12.5px", marginBottom: "10px" }}>
-          土日祝inで<strong>+1pt</strong> / 特定日<strong>+2pt</strong>（引換後pt消滅・翌月持ち越しなし）
+          土日祝の出勤（管理者確認済）で<strong>+1pt</strong> / 特定日<strong>+2pt</strong>（引換後pt消滅・翌月持ち越しなし）
         </p>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -270,8 +275,15 @@ export function StoreBonusAndToolsPanel({
           </button>
         </div>
 
+        {myPointLogs.length > 0 && (
+          <div style={{ fontSize: "12px", color: "#475569", marginTop: "8px" }}>
+            <strong>今月の出勤確認済：</strong>
+            {myPointLogs.map((l) => `${l.date.slice(5)} (+${doubleDays.includes(l.date) ? 2 : 1}pt)`).join(" / ")}
+          </div>
+        )}
+
         {redeemHistory.length > 0 && (
-          <div style={{ fontSize: "12px", color: "#059669", fontWeight: 700, marginTop: "8px" }}>
+          <div style={{ fontSize: "12px", color: "#059669", fontWeight: 700, marginTop: "6px" }}>
             {redeemHistory.map((h, i) => (
               <div key={i}>✔ {h}</div>
             ))}
@@ -279,69 +291,74 @@ export function StoreBonusAndToolsPanel({
         )}
       </section>
 
-      {/* 管理者（店長）専用：当日アップ時間変更・交代確定＆2倍デー設定 */}
+      {/* 管理者専用：土日祝・特定日の出勤ワンタップ登録 */}
       {isAdmin && (
         <section className="panel">
-          <span className="eyebrow">ADMIN ONLY（管理者専用）</span>
-          <h2>👑 当日のアップ時間変更・人交代確定</h2>
+          <span className="eyebrow">ADMIN ONE-TAP CHECK（管理者専用）</span>
+          <h2>👑 土日祝・特定日の出勤ワンタップ登録</h2>
           <p style={{ fontSize: "12.5px" }}>
-            スタッフ側からは変更不可です。管理者がここで確定すると、対象スタッフの給与と土日祝ポイントに即反映されます。
+            日付を選んでスタッフ名をタップするだけで「出勤済（+{targetPointUnit}pt）」が登録されます（もう一度タップで解除）。
           </p>
 
-          <div className="field-grid">
+          <div className="field-grid" style={{ alignItems: "end", marginBottom: "10px" }}>
             <div>
               <label>対象日</label>
-              <input type="date" value={adjDate} onChange={(e) => setAdjDate(e.target.value)} />
-            </div>
-            <div>
-              <label>対象スタッフ名（シフト表表記）</label>
               <input
-                type="text"
-                placeholder="例：佐藤"
-                value={adjStaff}
-                onChange={(e) => setAdjStaff(e.target.value)}
+                type="date"
+                value={targetDate}
+                onChange={(e) => setTargetDate(e.target.value)}
+                style={{ marginBottom: 0 }}
               />
             </div>
-          </div>
-
-          <div className="field-grid">
-            <div>
-              <label>変更区分</label>
-              <select value={adjAction} onChange={(e) => setAdjAction(e.target.value as "time_change" | "swap_in" | "swap_out")}>
-                <option value="time_change">⏱ アップ時間変更（早上がり・残業）</option>
-                <option value="swap_in">➕ 代打で出勤追加（pt対象に追加）</option>
-                <option value="swap_out">➖ 交代で休み処理（pt対象から除外）</option>
-              </select>
-            </div>
-            <div>
-              <label>確定時間（イン〜アップ）</label>
-              <div style={{ display: "flex", gap: "6px" }}>
-                <input type="time" value={adjStart} onChange={(e) => setAdjStart(e.target.value)} />
-                <input type="time" value={adjEnd} onChange={(e) => setAdjEnd(e.target.value)} />
-              </div>
+            <div style={{ fontSize: "12.5px", fontWeight: 700, paddingBottom: "10px", color: isTargetBonusDay ? "#1d4ed8" : "#64748b" }}>
+              {doubleDays.includes(targetDate)
+                ? "🔥 特定日（+2pt対象日）"
+                : isWeekendOrHoliday(targetDate)
+                ? "✨ 土日祝（+1pt対象日）"
+                : "※平日のため通常は対象外（登録すると+1pt）"}
             </div>
           </div>
 
-          <button type="button" className="primary-button" onClick={() => void saveAdminAdjustment()}>
-            管理者権限で確定する
-          </button>
-
-          {adjustments.length > 0 && (
-            <div style={{ marginTop: "10px", fontSize: "12px", color: "#475569" }}>
-              <strong>今月の確定済み当日変更：</strong>
-              {adjustments.map((a) => (
-                <div key={a.id}>
-                  ・{a.date} {a.staffName}（
-                  {a.action === "time_change"
-                    ? `時間変更 ${a.start}〜${a.end}`
-                    : a.action === "swap_in"
-                    ? `代打出勤 ${a.start}〜${a.end}`
-                    : "交代休み"}
-                  ）
-                </div>
-              ))}
+          {allStaffNames.length > 0 && (
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "12px" }}>
+              {allStaffNames.map((name) => {
+                const checked = pointRecords.some((r) => r.id === `${targetDate}_${name}`);
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    className={checked ? "primary-button" : "secondary-button"}
+                    onClick={() => void toggleStaffPointAttendance(name)}
+                  >
+                    {checked ? `✅ ${name} (+${targetPointUnit}pt)` : `＋ ${name}`}
+                  </button>
+                );
+              })}
             </div>
           )}
+
+          <div style={{ display: "flex", gap: "8px" }}>
+            <input
+              type="text"
+              placeholder="一覧にないスタッフ名を入力して出勤登録"
+              value={customStaffInput}
+              onChange={(e) => setCustomStaffInput(e.target.value)}
+              style={{ marginBottom: 0 }}
+            />
+            <button
+              type="button"
+              className="primary-button"
+              style={{ whiteSpace: "nowrap" }}
+              onClick={() => {
+                if (customStaffInput.trim()) {
+                  void toggleStaffPointAttendance(customStaffInput.trim());
+                  setCustomStaffInput("");
+                }
+              }}
+            >
+              出勤登録
+            </button>
+          </div>
 
           <div style={{ marginTop: "16px", paddingTop: "12px", borderTop: "1px solid rgba(148,163,184,0.25)" }}>
             <h3>🔥 ポイント2倍デー（特定日）設定</h3>
@@ -375,7 +392,7 @@ export function StoreBonusAndToolsPanel({
         </section>
       )}
 
-      {/* 扶養メーター＆カレンダー書き出し（1パネルに集約） */}
+      {/* 扶養メーター＆カレンダー書き出し */}
       <section className="panel">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
           <h3 style={{ margin: 0 }}>📊 {currentYear}年 扶養ライン目安</h3>

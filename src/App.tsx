@@ -164,6 +164,7 @@ function App() {
   const [parsed, setParsed] = useState<ParsedShift[]>([]);
   const [fileName, setFileName] = useState("");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+
   const [fileBusy, setFileBusy] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
